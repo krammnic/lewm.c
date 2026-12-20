@@ -1,0 +1,3 @@
+-r requirements.txt
+torch==2.11.0
+cleanjepa==1.0.0

@@ -1,0 +1,288 @@
+H100 throughput and gradient checks
+===================================
+name, driver_version, memory.total [MiB]
+NVIDIA H100 80GB HBM3, 580.126.16, 81559 MiB
+Cuda compilation tools, release 13.0, V13.0.88
+Build cuda_13.0.r13.0/compiler.36424714_0
+d052d9bdceb79f32a268ed4cab8347f3f7e00af03e45574ac004ee0e819bcaa9  train_lewm.c
+fde93a69ce8c4dac1e86fd7a25e911dcf6ed00ac86a912f1b101259b7de5ac54  train_lewm.cu
+14a4a088feee39f5e3e41d6116160a67d872a38321cad05dcd1467273c4f5277  test.bin
+backend=c bytes_per_activation=4 parameters=72000 batch=8 side=32 patch=8 tokens=17 depth=2 width=32 seed=3072 weights_grad_adam_GB=0.0012 activation_GB=0.0038
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+step=1 mse=0.243483007 sigreg=2.59615135 loss=0.477136629 grad_norm=1.08446491
+timed_steps=1 seconds=0.026654 ms/step=26.6537 windows/s=300.15 frames/s=1200.59
+reference mse=0.243482888 sigreg=2.59615183 z_max=1.964e-05 pred_max=2.396e-05
+grads=72000 relative_l2=8.13402e-05 max_abs=7.61519e-06
+update_and_buffers_rms=6.8231e-09 max_abs=6.5565e-07
+backend=cuda-native bytes_per_activation=4 parameters=72000 batch=8 side=32 patch=8 tokens=17 depth=2 width=32 seed=3072 weights_grad_adam_GB=0.0012 activation_GB=0.0037
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.243482843 sigreg=2.59615183 loss=0.477136508 grad_norm=1.08447421
+timed_steps=1 seconds=0.002628 ms/step=2.6276 windows/s=3044.62 frames/s=12178.48
+reference mse=0.243482888 sigreg=2.59615183 z_max=2.319e-05 pred_max=2.605e-05
+grads=72000 relative_l2=0.000158293 max_abs=2.51029e-05
+update_and_buffers_rms=8.9797e-09 max_abs=6.4075e-07
+backend=cuda-fp32 bytes_per_activation=4 parameters=72000 batch=8 side=32 patch=8 tokens=17 depth=2 width=32 seed=3072 weights_grad_adam_GB=0.0012 activation_GB=0.0037
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.243482769 sigreg=2.59614968 loss=0.47713624 grad_norm=1.08445978
+timed_steps=1 seconds=0.115066 ms/step=115.0663 windows/s=69.53 frames/s=278.10
+reference mse=0.243482888 sigreg=2.59615183 z_max=1.843e-05 pred_max=2.623e-05
+grads=72000 relative_l2=0.000105156 max_abs=8.71066e-06
+update_and_buffers_rms=1.0532e-08 max_abs=1.1921e-06
+backend=cuda-native bytes_per_activation=4 parameters=18034478 batch=4 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.8561
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.179579034 sigreg=1.42953575 loss=0.308237252 grad_norm=1.31833184
+timed_steps=1 seconds=0.026382 ms/step=26.3818 windows/s=151.62 frames/s=606.48
+reference mse=0.179577589 sigreg=1.42953515 z_max=0.0001181 pred_max=0.0002739
+grads=18034478 relative_l2=0.000551683 max_abs=1.1343e-05
+update_and_buffers_rms=3.1451e-08 max_abs=1.3411e-05
+backend=cuda-fp32 bytes_per_activation=4 parameters=17917440 batch=4 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=0.8561
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.178785935 sigreg=1.42955506 loss=0.30744589 grad_norm=1.32914829
+timed_steps=1 seconds=0.107417 ms/step=107.4174 windows/s=37.24 frames/s=148.95
+reference mse=0.178784683 sigreg=1.42955422 z_max=0.0001079 pred_max=0.0001941
+grads=17917440 relative_l2=0.000606122 max_abs=1.92408e-05
+update_and_buffers_rms=2.8885e-08 max_abs=1.204e-05
+fused_attention=1
+backend=cuda-fp16 bytes_per_activation=2 parameters=17917440 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=2.8125
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.194327891 sigreg=10.8383169 loss=1.16977641 grad_norm=1.38423491
+timed_steps=1 seconds=0.278793 ms/step=278.7932 windows/s=114.78 frames/s=459.12
+reference mse=0.192511573 sigreg=10.8811808 z_max=0.1828 pred_max=0.367
+grads=17917440 relative_l2=0.132163 max_abs=0.00150163
+update_and_buffers_rms=1.8205e-05 max_abs=0.0077775
+fused_attention=1
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=17917440 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=2.8125
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.193473607 sigreg=10.8313227 loss=1.16829265 grad_norm=1.37792194
+timed_steps=1 seconds=0.020711 ms/step=20.7108 windows/s=1545.09 frames/s=6180.34
+reference mse=0.192511573 sigreg=10.8811808 z_max=0.181 pred_max=0.4104
+grads=17917440 relative_l2=0.132811 max_abs=0.00137786
+update_and_buffers_rms=1.7469e-05 max_abs=0.0063223
+backend=cuda-tf32 bytes_per_activation=4 parameters=17917440 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=6.8487
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.19279106 sigreg=10.8775311 loss=1.17176885 grad_norm=1.39751792
+timed_steps=1 seconds=0.123860 ms/step=123.8595 windows/s=258.36 frames/s=1033.43
+reference mse=0.192511573 sigreg=10.8811808 z_max=0.06538 pred_max=0.1198
+grads=17917440 relative_l2=0.0485348 max_abs=0.000457177
+update_and_buffers_rms=6.3718e-06 max_abs=0.0028821
+fused_attention=1
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=18034478 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=2.8127
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.194825023 sigreg=10.8333912 loss=1.16983023 grad_norm=1.39038265
+timed_steps=1 seconds=0.021574 ms/step=21.5738 windows/s=1483.28 frames/s=5933.12
+reference mse=0.192715704 sigreg=10.8810921 z_max=0.2087 pred_max=0.4048
+grads=18034478 relative_l2=0.135812 max_abs=0.00130109
+update_and_buffers_rms=1.8136e-05 max_abs=0.0066066
+torch=2.11.0+cu130 eager torch.float16 lewm params=18034478 last_loss=1.07567 timed_steps=50 ms/step=66.2802 windows/s=1931.20
+torch=2.11.0+cu130 eager torch.bfloat16 lewm params=18034478 last_loss=1.11917 timed_steps=50 ms/step=66.3664 windows/s=1928.69
+backend=cuda-native bytes_per_activation=4 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=27.3967
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.191955298 sigreg=43.825901 loss=4.13628639 grad_norm=6.1462369
+step=60 mse=0.239582732 sigreg=8.51838207 loss=1.00623712 grad_norm=2.34128141
+timed_steps=50 seconds=29.824754 ms/step=596.4951 windows/s=214.59 frames/s=858.35
+validation_batches=2 val_mse=0.209707089
+backend=cuda-fp32 bytes_per_activation=4 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=27.3967
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.191955417 sigreg=43.8259048 loss=4.13628685 grad_norm=6.14616203
+step=60 mse=0.239585981 sigreg=8.51823044 loss=1.00622672 grad_norm=2.34114599
+timed_steps=50 seconds=8.298930 ms/step=165.9786 windows/s=771.18 frames/s=3084.73
+validation_batches=2 val_mse=0.209727004
+backend=cuda-tf32 bytes_per_activation=4 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=27.3967
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.192063108 sigreg=43.8172607 loss=4.13561657 grad_norm=6.13545275
+step=60 mse=0.239477172 sigreg=8.5242281 loss=1.0066577 grad_norm=2.35060883
+timed_steps=50 seconds=4.426175 ms/step=88.5235 windows/s=1445.94 frames/s=5783.78
+validation_batches=2 val_mse=0.207572475
+fused_attention=1
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2509
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.193936497 sigreg=43.6094322 loss=4.1187854 grad_norm=6.06328106
+step=60 mse=0.240614355 sigreg=8.52708149 loss=1.00805169 grad_norm=2.34084487
+timed_steps=50 seconds=3.177934 ms/step=63.5587 windows/s=2013.89 frames/s=8055.55
+validation_batches=2 val_mse=0.210151993
+fused_attention=1
+backend=cuda-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2509
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.193985984 sigreg=43.6339264 loss=4.12103936 grad_norm=6.05902338
+step=60 mse=0.240592852 sigreg=8.51899433 loss=1.00730234 grad_norm=2.34035707
+timed_steps=50 seconds=1.924830 ms/step=38.4966 windows/s=3324.97 frames/s=13299.88
+validation_batches=2 val_mse=0.208187066
+fused_attention=0
+backend=cuda-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=13.6983
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.194083244 sigreg=43.6227875 loss=4.12013412 grad_norm=6.0594759
+step=60 mse=0.239816755 sigreg=8.52079868 loss=1.00668864 grad_norm=2.33340311
+timed_steps=50 seconds=2.765085 ms/step=55.3017 windows/s=2314.58 frames/s=9258.31
+validation_batches=2 val_mse=0.210069299
+fused_attention=1
+backend=cuda-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2509
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=55544832
+step=1 mse=0.193985924 sigreg=43.6339417 loss=4.12104067 grad_norm=6.05902386
+profile_ms inputs=0.607 embed=0.202 linear=4.086 ln=2.888 bn=0.163 gelu=4.390 silu=0.022 attn=11.397 cls=0.028 add=2.372 history=0.013 modulate=0.133 gate=0.130 loss=0.082 bias=4.391 wgrad=4.020 dgrad=3.850 norm_params=1.732
+step=60 mse=0.240276128 sigreg=8.53648567 loss=1.00855984 grad_norm=2.33825493
+timed_steps=50 seconds=1.925492 ms/step=38.5098 windows/s=3323.83 frames/s=13295.30
+validation_batches=2 val_mse=0.205634713
+parity_failures=0
+
+Push-T with 185 demonstrations and larger models
+================================================
+name, driver_version, memory.total [MiB]
+NVIDIA H100 80GB HBM3, 580.126.16, 81559 MiB
+pusht64.bin side=64 frames=23136 demos=185 train=17570 val=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+d052d9bdceb79f32a268ed4cab8347f3f7e00af03e45574ac004ee0e819bcaa9  train_lewm.c
+fde93a69ce8c4dac1e86fd7a25e911dcf6ed00ac86a912f1b101259b7de5ac54  train_lewm.cu
+dda70c1154722c2166cb425aab21e17c3d12ee842d3d7d6801b796a215e4725b  pusht64.bin
+fused_attention=1
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2509
+source=64 train_windows=17570 val_windows=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=284295168
+step=1 mse=0.187789023 sigreg=44.5354538 loss=4.19597986 grad_norm=5.71680832
+step=50 mse=0.474234134 sigreg=6.98853016 loss=1.10320185 grad_norm=2.50824261
+step=100 mse=0.357703298 sigreg=5.35940742 loss=0.840049967 grad_norm=2.59661341
+step=150 mse=0.295205742 sigreg=4.37146807 loss=0.688637868 grad_norm=2.48769021
+timed_steps=140 seconds=8.935964 ms/step=63.8283 windows/s=2005.38 frames/s=8021.52
+validation_batches=20 val_mse=6.98695025
+fused_attention=1
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2509
+source=64 train_windows=17570 val_windows=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=284295168
+step=151 mse=0.330314994 sigreg=4.42069101 loss=0.728177185 grad_norm=2.01774049
+step=200 mse=0.308738172 sigreg=4.45260859 loss=0.709472945 grad_norm=1.96674728
+step=250 mse=0.287269086 sigreg=4.26697874 loss=0.671297172 grad_norm=2.66072416
+step=300 mse=0.300578713 sigreg=4.46481276 loss=0.702411861 grad_norm=2.68252707
+timed_steps=140 seconds=8.932665 ms/step=63.8048 windows/s=2006.12 frames/s=8024.48
+validation_batches=20 val_mse=0.3292585
+fused_attention=1
+backend=cuda-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2509
+source=64 train_windows=17570 val_windows=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=284295168
+step=1 mse=0.188321263 sigreg=44.5444336 loss=4.19732029 grad_norm=5.71764851
+step=50 mse=0.47127068 sigreg=7.07585192 loss=1.10809735 grad_norm=2.70620871
+step=100 mse=0.366380751 sigreg=5.28081512 loss=0.841654112 grad_norm=2.46986556
+step=150 mse=0.295380831 sigreg=4.39703798 loss=0.691114249 grad_norm=2.22292161
+step=200 mse=0.308399707 sigreg=4.47649527 loss=0.711284281 grad_norm=1.987661
+step=250 mse=0.288810045 sigreg=4.28336382 loss=0.674312788 grad_norm=2.64787865
+step=300 mse=0.301427364 sigreg=4.4748168 loss=0.704160876 grad_norm=2.52250242
+timed_steps=290 seconds=11.237347 ms/step=38.7495 windows/s=3303.27 frames/s=13213.08
+validation_batches=20 val_mse=0.329783916
+CPU FP32 readback of native weights
+backend=c bytes_per_activation=4 parameters=18034478 batch=2 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.4324
+source=64 train_windows=17570 val_windows=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+validation_batches=1 val_mse=0.0545135103
+CPU FP32 readback of vendor weights
+backend=c bytes_per_activation=4 parameters=18034478 batch=2 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.4324
+source=64 train_windows=17570 val_windows=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+validation_batches=1 val_mse=0.0553057119
+fused_attention=1
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=70903790 batch=8 side=224 patch=14 tokens=257 depth=24 width=384 seed=3072 weights_grad_adam_GB=1.1345 activation_GB=2.7644
+source=64 train_windows=17570 val_windows=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=284295168
+step=1 mse=0.179692909 sigreg=2.93627357 loss=0.443957531 grad_norm=0.808813691
+step=5 mse=0.113271244 sigreg=2.84189153 loss=0.369041481 grad_norm=0.609175682
+step=10 mse=0.0990093723 sigreg=2.60632586 loss=0.3335787 grad_norm=0.640245974
+timed_steps=8 seconds=0.241437 ms/step=30.1796 windows/s=265.08 frames/s=1060.32
+validation_batches=2 val_mse=0.0787281133
+fused_attention=1
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=295217006 batch=8 side=224 patch=14 tokens=257 depth=32 width=768 seed=3072 weights_grad_adam_GB=4.7235 activation_GB=7.3442
+source=64 train_windows=17570 val_windows=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=284295168
+step=1 mse=0.178642273 sigreg=2.91065741 loss=0.440601439 grad_norm=0.791231573
+step=5 mse=0.108655058 sigreg=2.82088137 loss=0.362534381 grad_norm=0.491608918
+step=10 mse=0.101913162 sigreg=2.49009323 loss=0.326021552 grad_norm=0.600696325
+timed_steps=8 seconds=0.823696 ms/step=102.9620 windows/s=77.70 frames/s=310.79
+validation_batches=2 val_mse=0.0879128426
+fused_attention=1
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=1090580078 batch=8 side=224 patch=14 tokens=257 depth=32 width=1536 seed=3072 weights_grad_adam_GB=17.4493 activation_GB=14.6756
+source=64 train_windows=17570 val_windows=2051 id=7c8c0a61dd34780f4d39eeed481be99abec99d50bd589769d75310c5decc8a29
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+input=resident rgb_bytes=284295168
+step=1 mse=0.181098357 sigreg=2.9073236 loss=0.442757481 grad_norm=0.745979548
+step=5 mse=0.107335962 sigreg=2.90359569 loss=0.368659574 grad_norm=0.41101715
+step=10 mse=0.098888129 sigreg=2.55028605 loss=0.328413874 grad_norm=0.481858879
+timed_steps=8 seconds=2.692712 ms/step=336.5890 windows/s=23.77 frames/s=95.07
+validation_batches=2 val_mse=0.0709017515
+
+CPU on Apple silicon / sanitizers, gradients, published weights and timings
+===========================================================================
+backend=c bytes_per_activation=4 parameters=72000 batch=8 side=32 patch=8 tokens=17 depth=2 width=32 seed=3072 weights_grad_adam_GB=0.0012 activation_GB=0.0038
+source=224 train_windows=17570 val_windows=2051 id=96e1ccc14c95c56eda07fd948997370185388ddfa4280532b39e730ce57cd8a4
+step=1 mse=0.275996566 sigreg=2.5733099 loss=0.507594457 grad_norm=1.31721544
+step=5 mse=0.269776911 sigreg=2.55029082 loss=0.499303085 grad_norm=1.22493005
+timed_steps=5 seconds=0.301729 ms/step=60.3458 windows/s=132.57 frames/s=530.28
+validation_batches=2 val_mse=0.0462151375
+backend=c bytes_per_activation=4 parameters=18034478 batch=4 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.8647
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+step=1 mse=0.179578274 sigreg=1.4295373 loss=0.308236631 grad_norm=1.31831968
+timed_steps=1 seconds=3.183475 ms/step=3183.4750 windows/s=1.26 frames/s=5.03
+reference mse=0.179578856 sigreg=1.42953563 z_max=0.0001278 pred_max=0.0002474
+grads=18034478 relative_l2=0.00046745 max_abs=8.99003e-06
+update_and_buffers_rms=3.2708e-08 max_abs=1.3351e-05
+backend=c bytes_per_activation=4 parameters=17917440 batch=4 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=0.8646
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+step=1 mse=0.178784847 sigreg=1.42955315 loss=0.307444631 grad_norm=1.32912588
+timed_steps=1 seconds=3.149899 ms/step=3149.8990 windows/s=1.27 frames/s=5.08
+reference mse=0.178786933 sigreg=1.42955232 z_max=0.0001233 pred_max=0.0002727
+grads=17917440 relative_l2=0.000532937 max_abs=1.21568e-05
+update_and_buffers_rms=3.5233e-08 max_abs=1.2636e-05
+backend=c bytes_per_activation=4 parameters=18034478 batch=2 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.4324
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+validation_batches=1 val_mse=0.00438022753
+reference mse=0.00438022101 sigreg=1.2681756 z_max=3.695e-06 pred_max=4.828e-06
+update_and_buffers_rms=0 max_abs=0
+backend=c bytes_per_activation=4 parameters=18034478 batch=2 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.4324
+source=224 train_windows=17570 val_windows=2051 id=96e1ccc14c95c56eda07fd948997370185388ddfa4280532b39e730ce57cd8a4
+step=1 mse=0.183504045 sigreg=0.768154323 loss=0.252637934 grad_norm=1.88215721
+step=4 mse=0.149359286 sigreg=0.783087313 loss=0.219837144 grad_norm=1.77212143
+timed_steps=3 seconds=4.556670 ms/step=1518.8900 windows/s=1.32 frames/s=5.27
+validation_batches=2 val_mse=0.0686258897
+backend=c-blas bytes_per_activation=4 parameters=18034478 batch=2 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.4324
+source=224 train_windows=17570 val_windows=2051 id=96e1ccc14c95c56eda07fd948997370185388ddfa4280532b39e730ce57cd8a4
+step=1 mse=0.183504641 sigreg=0.76815486 loss=0.252638578 grad_norm=1.88212562
+step=4 mse=0.14936161 sigreg=0.783085465 loss=0.219839302 grad_norm=1.77213204
+timed_steps=3 seconds=1.600593 ms/step=533.5310 windows/s=3.75 frames/s=14.99
+validation_batches=2 val_mse=0.0686226711
+
+Earlier BF16 experiment / omitted from current builds
+=====================================================
+backend=cuda-bf16 bytes_per_activation=2 parameters=17917440 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 adam_state_GB=0.2867 activation_GB=3.4586
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+gpu=NVIDIA H100 80GB HBM3 sm=90 graph=1
+step=1 mse=0.233415991 sigreg=10.092967 loss=1.14178302 grad_norm=1.19334912
+timed_steps=1 seconds=0.215560 ms/step=215.5605 windows/s=148.45 frames/s=593.80
+reference mse=0.192511573 sigreg=10.8811808 z_max=1.147 pred_max=1.687
+grads=17917440 relative_l2=0.811462 max_abs=0.00866509

@@ -29,6 +29,8 @@ jobs:
           cache: pip
       - name: Run standalone CPU demo
         run: make demo
+      - name: Check generated CPU kernels
+        run: make check_cpu_opt CPU_TILE=6x16
       - run: python3 -m pip install -r requirements-dev.txt
       - name: Check hooks and build OpenMP
         if: runner.os == 'Linux'
@@ -38,8 +40,9 @@ jobs:
       - name: Exercise Accelerate
         if: runner.os == 'macOS'
         run: |
-          make train_lewm_blas
+          make train_lewm_blas train_lewm_blas_opt
           ./train_lewm_blas --data demo.bin --model tiny --batch 3 --steps 2
+          ./train_lewm_blas_opt --data demo.bin --model tiny --batch 3 --steps 2
       - run: make check
       - name: Check memory safety and undefined behavior
         if: runner.os == 'Linux'

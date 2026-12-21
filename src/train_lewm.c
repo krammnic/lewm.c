@@ -260,6 +260,24 @@ static void upload(void *p, const void *q, size_t n) { memcpy(p,q,n); }
 static void download(void *p, const void *q, size_t n) { memcpy(p,q,n); }
 static void sync_device(void) {}
 
+#ifndef USE_BLAS
+#define LEWM_GEMM static void cpu_gemm_scalar
+#include "cpu_gemm.inc"
+#undef LEWM_GEMM
+
+#ifdef LEWM_CPU_OPT
+#include "lewm_gemm_selected.h"
+#ifdef LEWM_HAVE_SIMD_TILE
+static int lewm_simd_enabled;
+#define LEWM_GEMM static LEWM_TILE_TARGET void cpu_gemm_simd
+#define LEWM_GEMM_USE_TILE
+#include "cpu_gemm.inc"
+#undef LEWM_GEMM_USE_TILE
+#undef LEWM_GEMM
+#endif
+#endif
+#endif
+
 // C = alpha * op(A) op(B) + add*C. Pack B panels to make the inner loop
 // independent, contiguous and vectorizable even when multiplying by W^T.
 static void mm(int ta, int tb, int r, int d, int k, float alpha,
@@ -280,44 +298,13 @@ static void mm(int ta, int tb, int r, int d, int k, float alpha,
         return;
     }
 #endif
-    enum { K=64, N=64 };
-    if (!add) for (int i=0;i<r;i++) memset(c+(size_t)i*sc,0,d*sizeof(float));
-    for (int j=0;j<d;j+=N) for (int l=0;l<k;l+=K) {
-        float block[K][N];
-        int nj=d-j<N?d-j:N, nk=k-l<K?k-l:K;
-        for (int u=0;u<nk;u++) for (int v=0;v<nj;v++)
-            block[u][v]=alpha*b[tb?(size_t)(j+v)*sb+l+u:(size_t)(l+u)*sb+j+v];
-        // A 4 x 16 tile stays in vector registers through the reduction.
-        // Tails also cover attention with a non-aligned CLS token.
-        int i=0;
-        for (; i+3<r; i+=4) {
-            float *dst=c+(size_t)i*sc+j;
-            int v=0;
-            for (; v+15<nj; v+=16) {
-                float acc[4][16];
-                for (int z=0;z<4;z++) memcpy(acc[z],dst+z*sc+v,sizeof(acc[z]));
-                for (int u=0;u<nk;u++) {
-                    const float *src=a+(ta?(size_t)(l+u)*sa+i:(size_t)i*sa+l+u);
-                    for (int z=0;z<4;z++) {
-                        float x=src[ta?z:z*sa];
-                        for (int w=0;w<16;w++) acc[z][w]+=x*block[u][v+w];
-                    }
-                }
-                for (int z=0;z<4;z++) memcpy(dst+z*sc+v,acc[z],sizeof(acc[z]));
-            }
-            if (v<nj) for (int z=0;z<4;z++) for (int u=0;u<nk;u++) {
-                float val=a[ta?(size_t)(l+u)*sa+i+z:(size_t)(i+z)*sa+l+u];
-                for (int w=v;w<nj;w++) dst[z*sc+w]+=val*block[u][w];
-            }
-        }
-        for (;i<r;i++) {
-            float *restrict dst=c+(size_t)i*sc+j;
-            for (int u=0;u<nk;u++) {
-                float val=a[ta?(size_t)(l+u)*sa+i:(size_t)i*sa+l+u];
-                for (int v=0;v<nj;v++) dst[v]+=val*block[u][v];
-            }
-        }
+#ifdef LEWM_HAVE_SIMD_TILE
+    if (lewm_simd_enabled && r>=LEWM_TILE_ROWS && d>=LEWM_TILE_COLS) {
+        cpu_gemm_simd(ta,tb,r,d,k,alpha,a,sa,b,sb,add,c,sc);
+        return;
     }
+#endif
+    cpu_gemm_scalar(ta,tb,r,d,k,alpha,a,sa,b,sb,add,c,sc);
 #endif
 }
 
@@ -498,8 +485,18 @@ static void element(Model *m, Node *o, int back, float rate, uint32_t seed) {
     }
 }
 
+#ifdef LEWM_CPU_OPT
+#include "lewm_pixels_generated.h"
+#endif
+
 static void prepare(Model *m) {
     int size=m->s.side, stride=3*size*size;
+#ifdef LEWM_CPU_OPT
+    if (lewm_prepare_pixels(m)) {
+        memcpy(m->actions->x,m->act,count(m->actions)*sizeof(float));
+        return;
+    }
+#endif
 #ifdef _OPENMP
     #pragma omp parallel for collapse(2) if(size>=128)
 #endif
@@ -783,6 +780,9 @@ static void help(void) {
          "--warmup excludes initial updates from timing. --stop preserves the full LR schedule.");
 }
 int main(int argc, char **argv) {
+#ifdef LEWM_HAVE_SIMD_TILE
+    lewm_simd_enabled=lewm_tile_supported();
+#endif
     int batch=4, steps=10, stop=0, warmup=0, log_interval=10, val=1, eval=0, plan=0;
     int side=0, patch=0, width=0, depth=0, heads=0;
     unsigned seed=3072;
@@ -844,6 +844,15 @@ int main(int argc, char **argv) {
            "tokens=%d depth=%d width=%d seed=%u weights_grad_adam_GB=%.4f activation_GB=%.4f\n",
            backend,sizeof(real),m->weights,batch,s.side,s.patch,n,s.depth,s.d,seed,
            16e-9*m->weights,1e-9*sizeof(real)*(m->activations+m->gradients+m->scratch));
+#ifdef LEWM_CPU_OPT
+#ifdef LEWM_HAVE_SIMD_TILE
+    printf("cpu_gemm=%s cpu_pixels=generated\n",lewm_simd_enabled?LEWM_TILE_NAME:"scalar");
+#elif defined(USE_BLAS)
+    puts("cpu_gemm=blas cpu_pixels=generated");
+#else
+    puts("cpu_gemm=scalar cpu_pixels=generated");
+#endif
+#endif
     if (plan) { free(m); return 0; }
     require(path!=NULL,"--data is required");
     require((!dump || strcmp(dump,path)) && (!out || strcmp(out,path)) && (!save || strcmp(save,path)),

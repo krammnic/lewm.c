@@ -57,6 +57,21 @@ step=40 mse=0.208475783 sigreg=2.71768713 loss=0.453067625 grad_norm=1.02529538
 `mse` measures the prediction error. `sigreg` keeps the encoder from solving the task
 by mapping every image to the same vector. The loss is `mse + 0.09 * sigreg`.
 
+## optional CPU kernels
+
+`make train_lewm_opt` generates an AVX2/FMA or Arm NEON FP32 kernel and tunes the
+output tile on the build machine. `CPU_TUNE_MODEL=tiny` tunes for the demo
+shapes. The tuner tests a small set of tile sizes and the scalar path, caches
+the measured winner, and compiles that choice into the executable. Use
+`CPU_RETUNE=1` to rerun tuning, or `CPU_TILE=6x16` (or `none`) for a fixed choice
+and cross builds. `--plan` reports the selected CPU kernel.
+
+`make train_lewm_blas_opt` combines generated pixel preparation with the usual
+BLAS, including Accelerate on Apple Silicon. `make train_lewm_opt_omp` enables
+OpenMP and tunes with `CPU_TUNE_THREADS=4` by default. Run `make check_cpu_opt`
+for differential checks and a short training run. See the
+[CPU benchmark instructions](docs/CPU_BENCHMARK_LLM.md) for a sequential comparison.
+
 ## training on Push-T
 
 For real data, download the [expert trajectories](https://huggingface.co/datasets/quentinll/lewm-pusht/tree/main)

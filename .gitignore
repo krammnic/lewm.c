@@ -1,6 +1,9 @@
 /train_lewm
 /train_lewm_blas
 /train_lewm_omp
+/train_lewm_opt
+/train_lewm_opt_omp
+/train_lewm_blas_opt
 /train_lewm_hopper
 /train_lewm_cuda
 /train_lewm_native

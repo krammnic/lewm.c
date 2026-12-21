@@ -1,3 +1,249 @@
+LeWM training throughput and correctness
+========================================
+NVIDIA H100 80GB HBM3, driver 580.178.04, CUDA 13.0.88, PyTorch 2.11.0+cu130
+470946bfad50aaaa378000a3d396aaa6be63c168adc60921970f72ff0fa24c63  train_lewm.c
+e50cce5c036f5ded6bc46d71def0f936969d139250007eadb85116f9dde34246  train_lewm.cu
+14a4a088feee39f5e3e41d6116160a67d872a38321cad05dcd1467273c4f5277  test.bin
+fde93a69ce8c4dac1e86fd7a25e911dcf6ed00ac86a912f1b101259b7de5ac54  train_lewm.cu at 0847058
+44e3122c6266fccf9a88087db821b84e0f8e079705ffe36bcd16275669e4c1a4  init.bin
+
+Paired FP16 runs on the same H100
+---------------------------------
+Three Push-T demonstrations, same initial weights, RGB resident on device.
+--model lewm --batch 128 --steps 60 --warmup 10 --log 60 --val 2 --load init.bin
+Each row covers 50 timed updates. The order below is the execution order.
+The two 0847058 binaries used the same compiler flags as their portable counterparts.
+The portable and cuBLAS builds used sm_90. The Hopper build used sm_90a.
+The portable FP16 source also compiled for sm_80. Only H100 was timed.
+
+build                        ms/step  windows/s   frames/s     loss@60     val_mse
+0847058 native FP16          62.9328    2033.92    8135.66   1.0082810   0.2095556
+train_lewm_native_fp16       51.1662    2501.65   10006.60   1.0095122   0.2064894
+train_lewm_hopper            36.2549    3530.56   14122.22   1.0082060   0.2079949
+0847058 cuBLAS FP16          38.5489    3320.45   13281.82   1.0069507   0.2061383
+train_lewm_fp16              34.0303    3761.35   15045.41   1.0059171   0.2105336
+train_lewm_fp16              34.0439    3759.85   15039.41   1.0069659   0.2108247
+0847058 cuBLAS FP16          38.5249    3322.52   13290.10   1.0078548   0.2085350
+train_lewm_hopper            36.3238    3523.86   14095.45   1.0082068   0.2105832
+train_lewm_native_fp16       51.2261    2498.72    9994.90   1.0083323   0.2087941
+0847058 native FP16          62.8865    2035.41    8141.65   1.0084690   0.2071636
+train_lewm_hopper            36.2761    3528.49   14113.96   1.0078505   0.2086525
+0847058 native FP16          62.8575    2036.35    8145.41   1.0092973   0.2102460
+train_lewm_fp16              34.0093    3763.68   15054.71   1.0075294   0.2087941
+train_lewm_native_fp16       51.2704    2496.57    9986.27   1.0082394   0.2075008
+0847058 cuBLAS FP16          38.4942    3325.18   13300.72   1.0087003   0.2080721
+
+Median step times in ms
+0847058 native FP16          62.8865
+train_lewm_native_fp16       51.2261
+train_lewm_hopper            36.2761
+0847058 cuBLAS FP16          38.5249
+train_lewm_fp16              34.0303
+
+Larger encoders on the same H100
+---------------------------------
+train_lewm_hopper --data test.bin --batch 8 --steps 10 --warmup 2 --val 2
+Vary --width, --heads and --depth in that order. Each run starts from seed 3072.
+
+scale 384 6 24
+backend=cuda-hopper-fp16 bytes_per_activation=2 parameters=70903790 batch=8 side=224 patch=14 tokens=257 depth=24 width=384 seed=3072 weights_grad_adam_GB=1.1345 activation_GB=2.7647
+step=1 mse=0.206615299 sigreg=2.74412751 loss=0.453586775 grad_norm=0.990747035
+step=10 mse=0.0761972219 sigreg=2.71722054 loss=0.320747071 grad_norm=0.516290903
+timed_steps=8 seconds=0.147919 ms/step=18.4899 windows/s=432.67 frames/s=1730.68
+validation_batches=2 val_mse=0.074052956
+
+scale 768 12 32
+backend=cuda-hopper-fp16 bytes_per_activation=2 parameters=295217006 batch=8 side=224 patch=14 tokens=257 depth=32 width=768 seed=3072 weights_grad_adam_GB=4.7235 activation_GB=7.3444
+step=1 mse=0.210530549 sigreg=2.73597455 loss=0.456768259 grad_norm=0.984146059
+step=10 mse=0.0769583508 sigreg=2.71747065 loss=0.321530709 grad_norm=0.456558168
+timed_steps=8 seconds=0.416847 ms/step=52.1059 windows/s=153.53 frames/s=614.13
+validation_batches=2 val_mse=0.079487972
+
+scale 1536 24 32
+backend=cuda-hopper-fp16 bytes_per_activation=2 parameters=1090580078 batch=8 side=224 patch=14 tokens=257 depth=32 width=1536 seed=3072 weights_grad_adam_GB=17.4493 activation_GB=14.6758
+step=1 mse=0.205236852 sigreg=2.73834109 loss=0.451687551 grad_norm=0.903651237
+step=10 mse=0.0770784244 sigreg=2.69321346 loss=0.319467636 grad_norm=0.402488172
+timed_steps=8 seconds=1.277093 ms/step=159.6366 windows/s=50.11 frames/s=200.46
+validation_batches=2 val_mse=0.0647563897
+
+Selected benchmark.sh output
+----------------------------
+Same H100, input and compiler. All training step timings exclude validation.
+The last two cuBLAS FP16 timings use LEWM_NO_FLASH=1 and LEWM_PROFILE=1 respectively.
+FP32 and mixed precision checks compare one update against PyTorch.
+
+backend=c bytes_per_activation=4 parameters=72000 batch=8 side=32 patch=8 tokens=17 depth=2 width=32 seed=3072 weights_grad_adam_GB=0.0012 activation_GB=0.0038
+step=1 mse=0.243483007 sigreg=2.59615135 loss=0.477136629 grad_norm=1.08446491
+timed_steps=1 seconds=0.026878 ms/step=26.8784 windows/s=297.64 frames/s=1190.55
+reference mse=0.243482888 sigreg=2.59615183 z_max=1.964e-05 pred_max=2.396e-05
+grads=72000 relative_l2=8.13402e-05 max_abs=7.61519e-06
+update_and_buffers_rms=6.8231e-09 max_abs=6.5565e-07
+
+backend=cuda-native bytes_per_activation=4 parameters=72000 batch=8 side=32 patch=8 tokens=17 depth=2 width=32 seed=3072 weights_grad_adam_GB=0.0012 activation_GB=0.0037
+step=1 mse=0.243482843 sigreg=2.59615135 loss=0.477136465 grad_norm=1.08447433
+timed_steps=1 seconds=0.002885 ms/step=2.8855 windows/s=2772.49 frames/s=11089.95
+reference mse=0.243482888 sigreg=2.59615183 z_max=2.319e-05 pred_max=2.605e-05
+grads=72000 relative_l2=0.000158271 max_abs=2.51029e-05
+update_and_buffers_rms=8.9794e-09 max_abs=6.4075e-07
+
+backend=cuda-fp32 bytes_per_activation=4 parameters=72000 batch=8 side=32 patch=8 tokens=17 depth=2 width=32 seed=3072 weights_grad_adam_GB=0.0012 activation_GB=0.0037
+step=1 mse=0.243482769 sigreg=2.59614992 loss=0.477136261 grad_norm=1.0844599
+timed_steps=1 seconds=0.102433 ms/step=102.4326 windows/s=78.10 frames/s=312.40
+reference mse=0.243482888 sigreg=2.59615183 z_max=1.843e-05 pred_max=2.623e-05
+grads=72000 relative_l2=0.00010514 max_abs=8.71066e-06
+update_and_buffers_rms=1.0532e-08 max_abs=1.1921e-06
+
+backend=cuda-native bytes_per_activation=4 parameters=18034478 batch=4 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.8561
+step=1 mse=0.179579034 sigreg=1.4295367 loss=0.308237337 grad_norm=1.31833243
+timed_steps=1 seconds=0.026404 ms/step=26.4044 windows/s=151.49 frames/s=605.96
+reference mse=0.179577589 sigreg=1.42953515 z_max=0.0001181 pred_max=0.0002739
+grads=18034478 relative_l2=0.000551682 max_abs=1.1343e-05
+update_and_buffers_rms=3.1451e-08 max_abs=1.3411e-05
+
+backend=cuda-fp32 bytes_per_activation=4 parameters=17917440 batch=4 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=0.8561
+step=1 mse=0.17878592 sigreg=1.42955661 loss=0.307446015 grad_norm=1.32914853
+timed_steps=1 seconds=0.118050 ms/step=118.0498 windows/s=33.88 frames/s=135.54
+reference mse=0.178784683 sigreg=1.42955422 z_max=0.0001079 pred_max=0.0001941
+grads=17917440 relative_l2=0.000606123 max_abs=1.92408e-05
+update_and_buffers_rms=2.8885e-08 max_abs=1.204e-05
+
+backend=cuda-fp16 bytes_per_activation=2 parameters=17917440 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=2.8134
+step=1 mse=0.194061846 sigreg=10.8506746 loss=1.17062256 grad_norm=1.3808428
+timed_steps=1 seconds=0.270754 ms/step=270.7544 windows/s=118.19 frames/s=472.75
+reference mse=0.192511573 sigreg=10.8811808 z_max=0.1876 pred_max=0.3416
+grads=17917440 relative_l2=0.127714 max_abs=0.00133165
+update_and_buffers_rms=1.7158e-05 max_abs=0.00675
+
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=17917440 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=2.8134
+step=1 mse=0.193235308 sigreg=10.8534508 loss=1.17004588 grad_norm=1.37603104
+timed_steps=1 seconds=0.018068 ms/step=18.0682 windows/s=1771.07 frames/s=7084.27
+reference mse=0.192511573 sigreg=10.8811808 z_max=0.1815 pred_max=0.3904
+grads=17917440 relative_l2=0.130699 max_abs=0.00135699
+update_and_buffers_rms=1.6784e-05 max_abs=0.0061106
+
+backend=cuda-tf32 bytes_per_activation=4 parameters=17917440 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2867 activation_GB=6.8487
+step=1 mse=0.19279106 sigreg=10.8775244 loss=1.17176825 grad_norm=1.39751828
+timed_steps=1 seconds=0.131496 ms/step=131.4959 windows/s=243.35 frames/s=973.41
+reference mse=0.192511573 sigreg=10.8811808 z_max=0.06538 pred_max=0.1198
+grads=17917440 relative_l2=0.0485348 max_abs=0.000457177
+update_and_buffers_rms=6.3718e-06 max_abs=0.0028821
+
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=18034478 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=2.8136
+step=1 mse=0.194752708 sigreg=10.8380461 loss=1.17017685 grad_norm=1.38720119
+timed_steps=1 seconds=0.018098 ms/step=18.0981 windows/s=1768.14 frames/s=7072.57
+reference mse=0.192715704 sigreg=10.8810921 z_max=0.1851 pred_max=0.3925
+grads=18034478 relative_l2=0.126793 max_abs=0.00121125
+update_and_buffers_rms=1.6996e-05 max_abs=0.0064006
+
+backend=cuda-hopper-fp16 bytes_per_activation=2 parameters=18034478 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=2.8136
+step=1 mse=0.194752693 sigreg=10.8380337 loss=1.17017572 grad_norm=1.38720036
+timed_steps=1 seconds=0.014365 ms/step=14.3651 windows/s=2227.62 frames/s=8910.49
+reference mse=0.192715704 sigreg=10.8810921 z_max=0.1851 pred_max=0.3925
+grads=18034478 relative_l2=0.126793 max_abs=0.00121125
+update_and_buffers_rms=1.6996e-05 max_abs=0.0064006
+
+backend=cuda-fp16 bytes_per_activation=2 parameters=18034478 batch=32 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=2.8136
+step=1 mse=0.1951662 sigreg=10.8480864 loss=1.17149397 grad_norm=1.38859928
+timed_steps=1 seconds=0.284058 ms/step=284.0582 windows/s=112.65 frames/s=450.61
+reference mse=0.192715704 sigreg=10.8810921 z_max=0.2003 pred_max=0.4361
+grads=18034478 relative_l2=0.127217 max_abs=0.00105112
+update_and_buffers_rms=1.6419e-05 max_abs=0.0055606
+
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=18034478 batch=7 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.6155
+step=1 mse=0.198432252 sigreg=2.42366672 loss=0.416562256 grad_norm=1.23155224
+timed_steps=1 seconds=0.010708 ms/step=10.7082 windows/s=653.71 frames/s=2614.82
+
+backend=cuda-hopper-fp16 bytes_per_activation=2 parameters=18034478 batch=7 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.6155
+step=1 mse=0.198432252 sigreg=2.42366576 loss=0.41656217 grad_norm=1.2315526
+timed_steps=1 seconds=0.009036 ms/step=9.0356 windows/s=774.72 frames/s=3098.86
+partial_tile_relative_l2=3.03871e-05
+torch=2.11.0+cu130 eager torch.float16 lewm params=18034478 last_loss=1.07585 timed_steps=50 ms/step=66.8171 windows/s=1915.68
+torch=2.11.0+cu130 eager torch.bfloat16 lewm params=18034478 last_loss=1.11756 timed_steps=50 ms/step=67.2729 windows/s=1902.70
+
+backend=cuda-native bytes_per_activation=4 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=27.3967
+step=1 mse=0.191955358 sigreg=43.8258858 loss=4.13628508 grad_norm=6.14623737
+step=60 mse=0.239582866 sigreg=8.51827431 loss=1.00622755 grad_norm=2.34127212
+timed_steps=50 seconds=29.701103 ms/step=594.0221 windows/s=215.48 frames/s=861.92
+validation_batches=2 val_mse=0.209702186
+
+backend=cuda-fp32 bytes_per_activation=4 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=27.3967
+step=1 mse=0.191955462 sigreg=43.8259125 loss=4.13628758 grad_norm=6.14616203
+step=60 mse=0.239585638 sigreg=8.51826763 loss=1.00622972 grad_norm=2.34123397
+timed_steps=50 seconds=8.099976 ms/step=161.9995 windows/s=790.13 frames/s=3160.50
+validation_batches=2 val_mse=0.209735349
+
+backend=cuda-tf32 bytes_per_activation=4 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=27.3967
+step=1 mse=0.192063048 sigreg=43.8172836 loss=4.13561858 grad_norm=6.13545418
+step=60 mse=0.239799231 sigreg=8.52443314 loss=1.00699821 grad_norm=2.3495357
+timed_steps=50 seconds=4.306434 ms/step=86.1287 windows/s=1486.15 frames/s=5944.59
+validation_batches=2 val_mse=0.210214272
+
+backend=cuda-native-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2545
+step=1 mse=0.193644613 sigreg=43.6647034 loss=4.12346792 grad_norm=6.07094479
+step=60 mse=0.239796281 sigreg=8.53992176 loss=1.00838924 grad_norm=2.35705781
+timed_steps=50 seconds=2.563711 ms/step=51.2742 windows/s=2496.38 frames/s=9985.52
+validation_batches=2 val_mse=0.209090374
+
+backend=cuda-hopper-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2545
+step=1 mse=0.193644643 sigreg=43.6647186 loss=4.12346932 grad_norm=6.07094383
+step=60 mse=0.240214914 sigreg=8.52942944 loss=1.00786356 grad_norm=2.34423876
+timed_steps=50 seconds=1.817204 ms/step=36.3441 windows/s=3521.89 frames/s=14087.57
+validation_batches=2 val_mse=0.207824446
+
+backend=cuda-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2545
+step=1 mse=0.193640858 sigreg=43.6678619 loss=4.12374843 grad_norm=6.06376791
+step=60 mse=0.239921346 sigreg=8.52614307 loss=1.00727422 grad_norm=2.33694077
+timed_steps=50 seconds=1.703061 ms/step=34.0612 windows/s=3757.94 frames/s=15031.75
+validation_batches=2 val_mse=0.208087265
+
+backend=cuda-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=13.7020
+step=1 mse=0.193240777 sigreg=43.6891136 loss=4.125261 grad_norm=6.06577492
+step=60 mse=0.240131423 sigreg=8.51667786 loss=1.00663243 grad_norm=2.32929063
+timed_steps=50 seconds=2.669595 ms/step=53.3919 windows/s=2397.37 frames/s=9589.47
+validation_batches=2 val_mse=0.211114623
+
+backend=cuda-fp16 bytes_per_activation=2 parameters=18034478 batch=128 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=11.2545
+step=1 mse=0.193640798 sigreg=43.6678619 loss=4.12374837 grad_norm=6.06376839
+profile_ms inputs=0.605 embed=0.202 linear=3.972 ln=2.907 bn=0.166 gelu=4.383 silu=0.022 attn=8.166 cls=0.028 add=1.272 history=0.013 modulate=0.137 gate=0.134 loss=0.084 bias=4.327 wgrad=4.011 dgrad=3.685 norm_params=1.360
+step=60 mse=0.240207195 sigreg=8.51021767 loss=1.00612679 grad_norm=2.33490372
+timed_steps=50 seconds=1.699977 ms/step=33.9995 windows/s=3764.76 frames/s=15059.03
+validation_batches=2 val_mse=0.211507171
+parity_failures=0
+
+CPU on Apple silicon
+--------------------
+Apple Clang 21.0.0, -O3 -std=c11 -ffp-contract=fast, same test.bin
+--model lewm --batch 2 --steps 4 --warmup 1 --val 0 --log 4
+OpenMP used 12 threads and OMP_WAIT_POLICY=PASSIVE. BLAS used Accelerate.
+Step times in ms, three timed updates per run.
+
+build                       run 1      run 2      run 3     median
+0847058 serial          1686.7407  1641.0117  1635.7057  1641.0117
+train_lewm              1522.8747  1590.6073  1605.0827  1590.6073
+train_lewm_omp           444.0997   406.9963   437.8443   437.8443
+train_lewm_blas          468.9627   472.6127   460.2440   468.9627
+
+Four-step exports matched 0847058 serial byte for byte with the current serial
+build and OpenMP at 1, 4, 8, 12 and 16 threads.
+e78a990c24f8e61d4122d06c0eaffa39e0513c8c9e36d4a135c613b61394386a  exported FP32 weights and buffers
+
+OpenMP, batch 4, dropout 0.1, one-step PyTorch comparison
+backend=c-openmp bytes_per_activation=4 parameters=18034478 batch=4 side=224 patch=14 tokens=257 depth=12 width=192 seed=3072 weights_grad_adam_GB=0.2886 activation_GB=0.8647
+source=224 train_windows=239 val_windows=73 id=27151ebdcbb6f5308ba528a9e7478dd2541d430978ec35903a6f0aedb86f29b1
+step=1 mse=0.179578274 sigreg=1.4295373 loss=0.308236631 grad_norm=1.31831968
+timed_steps=1 seconds=1.202961 ms/step=1202.9610 windows/s=3.33 frames/s=13.30
+reference mse=0.179578856 sigreg=1.42953563 z_max=0.0001278 pred_max=0.0002474
+grads=18034478 relative_l2=0.00046745 max_abs=8.99003e-06
+update_and_buffers_rms=3.2708e-08 max_abs=1.3351e-05
+
+Linux OpenMP smoke test
+-----------------------
+Two updates on the 65-token test shape produced identical FP32 exports at one
+and three threads. The local checkpoint regression also compares one and four threads.
+
+Historical measurements from 0847058
+====================================
+
 H100 throughput and gradient checks
 ===================================
 name, driver_version, memory.total [MiB]

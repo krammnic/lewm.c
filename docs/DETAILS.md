@@ -1,32 +1,49 @@
 # lewm.c implementation notes
 
-See the [quick start](README.md) to run the trainers. Both programs take the same flags
+See the [quick start](../README.md) to run the trainers. Both programs take the same flags
 and read the same files. Python is optional once the data has been packed.
 
 ## Builds
 
-Make targets build the same two sources. For example, `make ARCH=sm_90 train_lewm_native_fp16`
-builds the CUDA-only half-precision trainer. `make -j3 ARCH=sm_90 cuda` builds every GPU variant.
+Make targets build the same two sources. `make -j3 ARCH=sm_90 cuda` builds the portable
+GPU targets. Add `train_lewm_hopper` to build the specialized H100 executable too.
 
 | Target | Arithmetic | Optional library |
 |---|---|---|
 | `train_lewm` | C FP32, single thread | None |
+| `train_lewm_omp` | C FP32, multiple threads | OpenMP |
 | `train_lewm_blas` | C FP32 | Accelerate on macOS, OpenBLAS on Linux |
 | `train_lewm_native` | CUDA FP32 | None |
 | `train_lewm_native_fp16` | CUDA FP16 tensor cores with FP32 accumulation | None |
+| `train_lewm_hopper` | Hopper FP16 tensor cores with FP32 accumulation | None |
 | `train_lewm_cuda` | CUDA FP32 | cuBLAS |
 | `train_lewm_tf32` | CUDA TF32 GEMMs | cuBLAS |
 | `train_lewm_fp16` | CUDA FP16 tensor cores with FP32 accumulation | cuBLAS |
 
-For the last target, add `-DUSE_CUBLAS` and `-lcublas` to the [nvcc command](README.md#quick-start-1-gpu). Only the matrix
-multiplications switch to cuBLAS. The attention fast path, loss, optimizer and remaining kernels
-stay in the same file. No cuDNN, CUTLASS, Triton, Python or PyTorch runtime is needed to train.
+The portable FP16 build targets Ampere and newer. The Hopper build targets `sm_90a`
+and was tested with CUDA 13.0. Its complete build command is
+
+```sh
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_90a,code=sm_90a \
+  -DFP16 -DHOPPER src/train_lewm.cu -o train_lewm_hopper
+```
+
+The cuBLAS build substitutes library calls for matrix multiplications. The attention
+fast path, loss, optimizer and remaining kernels stay in the same file. No cuDNN, CUTLASS,
+Triton, Python or PyTorch runtime is needed to train.
+
+The OpenMP target defaults to `-fopenmp`. With Apple Clang and Homebrew's `libomp` installed, use
+
+```sh
+omp=$(brew --prefix libomp)
+make train_lewm_omp OMPFLAGS="-Xpreprocessor -fopenmp -I$omp/include -L$omp/lib -lomp"
+```
 
 ## Push-T format
 
 Both trainers resize source images bilinearly if needed. The public dataset contains
 2,336,736 frames at 224×224. Push-T data preparation only needs the packages listed in
-[requirements.txt](requirements.txt).
+[requirements.txt](../requirements.txt).
 
 `pack.py` checks episode boundaries, monotonic steps and separation of demonstrations by initial
 state. It uses a supplied split or reserves 10% of groups with split seed 0. Statistics come from
@@ -78,11 +95,12 @@ Those files skip optimizer state. `--trace` writes a new diagnostic file for `ve
 
 `make check` uses synthetic short episodes for split isolation, window alignment, normalized
 actions, truncation detection, checkpoint mismatch rejection, exact CPU resume, read-only
-evaluation and the 70B shape calculation. The C smoke test also passed AddressSanitizer and
-UndefinedBehaviorSanitizer on real data.
+evaluation and the 70B shape calculation. Build `train_lewm_omp` before `make check`
+to also compare complete checkpoints from one and four threads on a 65-token input.
+The C smoke test passed AddressSanitizer and UndefinedBehaviorSanitizer on real data.
 
 The optional reference uses PyTorch and the packages in
-[requirements-verify.txt](requirements-verify.txt). It loads identical initial weights into both
+[requirements-verify.txt](../requirements-verify.txt). It loads identical initial weights into both
 implementations and perturbs the initially zero AdaLN gates to exercise predictor gradients.
 It checks pixels, actions, normalized directions, latents, predictions, loss components and
 all parameter gradients against autograd. With `--dropout 0.1`, PyTorch replays each native
@@ -95,7 +113,7 @@ use the three-demo `test.bin` from the README and run
 
 ```bash
 curl -fL -o weights.pt https://huggingface.co/quentinll/lewm-pusht/resolve/main/weights.pt
-python3 verify.py ./train_lewm test.bin --published weights.pt --batch 2
+python3 scripts/verify.py ./train_lewm test.bin --published weights.pt --batch 2
 ```
 
 The converter verifies the checkpoint's SHA-256 digest and combines the separate query, key
@@ -106,7 +124,7 @@ You can also export the converted parameters for direct use in either trainer.
 ```bash
 python3 - <<'PYTHON'
 from pathlib import Path
-from verify import reference, write_model
+from scripts.verify import reference, write_model
 write_model(reference("lewm", Path("weights.pt")), Path("published.bin"))
 PYTHON
 ./train_lewm --data test.bin --load published.bin --batch 2 --eval --val 1
@@ -114,41 +132,71 @@ PYTHON
 
 ## Throughput and numerical precision
 
-We ran [benchmark.sh](benchmark.sh) on one H100 80 GB HBM3 with CUDA 13.0 and
-PyTorch 2.11.0+cu130. See [measurements](RESULTS.txt). All nine checks passed. Timings
-are wall-clock averages over 50 steps after 10 warmup updates. Each step includes input
-selection, preprocessing, forward and backward passes, clipping and AdamW.
+We ran [benchmark.sh](../scripts/benchmark.sh) on an H100 80 GB HBM3 with CUDA 13.0 and
+PyTorch 2.11.0+cu130. Each wall-clock measurement covers 50 steps after 10 warmup
+updates. Each step includes input selection, preprocessing, forward and backward
+passes, clipping and AdamW. The three optimized CUDA FP16 rows use the medians
+of three paired runs. The other rows use one run from the benchmark script.
 
 | Backend | ms/step | Windows/s | Frames/s |
 |---|---:|---:|---:|
-| CUDA only, FP32 | 596.50 | 214.59 | 858 |
-| CUDA with cuBLAS, FP32 | 165.98 | 771.18 | 3,085 |
-| CUDA with cuBLAS, TF32 | 88.52 | 1,445.94 | 5,784 |
-| Eager PyTorch, BF16 autocast | 66.37 | 1,928.69 | 7,715 |
-| Eager PyTorch, FP16 autocast | 66.28 | 1,931.20 | 7,725 |
-| **CUDA only, FP16** | **63.56** | **2,013.89** | **8,056** |
-| CUDA with cuBLAS, FP16, fused attention disabled | 55.30 | 2,314.58 | 9,258 |
-| **CUDA with cuBLAS, FP16** | **38.50** | **3,324.97** | **13,300** |
+| CUDA only, FP32 | 594.02 | 215.48 | 862 |
+| CUDA with cuBLAS, FP32 | 162.00 | 790.13 | 3,160 |
+| CUDA with cuBLAS, TF32 | 86.13 | 1,486.15 | 5,945 |
+| Eager PyTorch, BF16 autocast | 67.27 | 1,902.70 | 7,611 |
+| Eager PyTorch, FP16 autocast | 66.82 | 1,915.68 | 7,663 |
+| Portable CUDA only, FP16 | 51.23 | 2,498.72 | 9,995 |
+| **Hopper CUDA only, FP16** | **36.28** | **3,528.49** | **14,114** |
+| CUDA with cuBLAS, FP16, fused attention disabled | 53.39 | 2,397.37 | 9,589 |
+| **CUDA with cuBLAS, FP16** | **34.03** | **3,761.35** | **15,045** |
 
 The benchmark uses `--model lewm`, batch 128 (512 frames), seed 3072 and dropout 0.1.
 Initial weights, window order, optimizer settings and schedule match. PyTorch autocast and
 native FP16 differ in activation precision. The timed implementations draw their own dropout
 masks and projection directions. The three-demo input has two training groups, one validation
 group, 369 frames, 239 training windows and 73 validation windows. RGB is GPU resident.
-Compilation, packing, initial transfer and validation are excluded. This is one short throughput
-measurement. It does not measure storage streaming, `torch.compile`, convergence or planning success.
+Compilation, packing, initial transfer and validation are excluded. Storage streaming,
+`torch.compile`, convergence and planning success are outside this comparison.
 
-The CUDA-only path reached 1.04× eager PyTorch FP16 throughput. With cuBLAS, the ratio was 1.72×.
-Fused attention reduced FP16 activation and scratch storage from 13.70 GB to 11.25 GB.
-FP32 native CUDA had 0.0552% relative gradient L2 error against PyTorch at batch 4 with dropout.
-At batch 32 on the same LeWM shape with dropout, CUDA-only FP16 had **13.58%** relative gradient
-error and MSE 0.19483 versus FP32 0.19272. On the `clean` variant without dropout, the same
-metric was 13.28% (native FP16), 13.22% (cuBLAS FP16) and 4.85% (TF32). A preliminary CUDA/cuBLAS
+Standalone Hopper CUDA reached 1.84× the eager PyTorch FP16 throughput. With cuBLAS,
+the ratio was 1.96×. Fused attention reduced FP16 activation and scratch storage
+from 13.70 GB to 11.25 GB.
+
+All 11 comparisons against PyTorch passed. Native FP32 CUDA had 0.0552% relative
+gradient L2 error at batch 4 with dropout. At batch 32 on LeWM with dropout,
+the FP16 errors were 12.68% (portable), **12.68%** (Hopper) and 12.72% (cuBLAS).
+Hopper gave MSE 0.19475 versus FP32 0.19272. The separate batch-7 test compares all gradients
+between the two standalone FP16 paths with a partial token tile. Their relative L2
+difference was 0.0030%.
+
+On the `clean` variant without dropout, the gradient errors were 13.07% (native FP16),
+12.77% (cuBLAS FP16) and 4.85% (TF32). A preliminary CUDA/cuBLAS
 BF16-activation experiment reached 81.15% error on `clean` and was dropped. Use FP32 to check
 numerical changes. The FP16 checks require relative gradient error below 20%, absolute MSE
 and SIGReg differences below 0.02 and 0.05, respectively, and a separate optimizer test.
 
-### Longer check on 185 demonstrations
+### Repeating the paired GPU comparison
+
+The [measurements](RESULTS.txt) give the execution order, individual step times and
+SHA-256 hashes. The older source is the initial release at `0847058`. With the verification
+dependencies, `test.bin` and an H100, build both versions and export one initialization.
+
+```bash
+make -j3 ARCH=sm_90 train_lewm_native_fp16 train_lewm_hopper train_lewm_fp16
+tmp=$(mktemp -d)
+git show 0847058:train_lewm.cu > "$tmp/prior.cu"
+nvcc -O3 -std=c++17 -arch=sm_90 -lineinfo -DFP16 "$tmp/prior.cu" -o "$tmp/prior"
+nvcc -O3 -std=c++17 -arch=sm_90 -lineinfo -DFP16 -DUSE_CUBLAS "$tmp/prior.cu" -lcublas -o "$tmp/prior_blas"
+python3 scripts/torch_bench.py test.bin "$tmp/init.bin"
+args=(--data test.bin --model lewm --batch 128 --steps 60 --warmup 10 --log 60 --val 2 --load "$tmp/init.bin")
+for exe in "$tmp/prior" ./train_lewm_native_fp16 ./train_lewm_hopper "$tmp/prior_blas" ./train_lewm_fp16 \
+           ./train_lewm_fp16 "$tmp/prior_blas" ./train_lewm_hopper ./train_lewm_native_fp16 "$tmp/prior" \
+           ./train_lewm_hopper "$tmp/prior" ./train_lewm_fp16 ./train_lewm_native_fp16 "$tmp/prior_blas"; do
+    "$exe" "${args[@]}"
+done
+```
+
+### Longer check on 185 demonstrations (initial release)
 
 We packed one replay per demonstration from a 64×64 copy of the training set and resized
 it to 224×224 on the GPU. This input differs from the original-resolution data in the
@@ -163,43 +211,62 @@ executable loaded both exported weight files for evaluation.
 
 ## Performance work
 
-* C uses blocked matrix products, contiguous storage and reverse-pass buffer reuse. Only the CLS
-  query is needed in the final encoder block. Every patch still contributes keys, values and gradients.
-* The standalone CUDA backend uses tiled FP32 matrix multiplication. Its FP16 kernel uses
-  asynchronous double-buffered copies to shared memory, tensor-core MMA, register stores
-  and split reductions for weight gradients. Master parameters, optimizer state and parameter
-  gradients are FP32. FP16 uses fixed loss scaling by 256.
+* C uses blocked matrix products, contiguous storage and reverse-pass buffer reuse. OpenMP
+  splits large products by output row, assigns entire attention heads to workers and
+  parallelizes pixel conversion, GELU and residual additions. Each output keeps the same
+  reduction order. AdamW runs serially.
+* The portable CUDA kernels use tiled FP32 products or FP16 tensor-core MMA with double-buffered
+  asynchronous copies. The FP16 kernels gather output fragments in shared memory for aligned
+  16-byte writes. Weight gradients split the reduction across blocks. Master parameters,
+  parameter gradients and optimizer state stay in FP32. FP16 uses fixed loss scaling by 256.
+* On Hopper, one warp group computes a 64×192 tile with WGMMA. The Tensor Memory Accelerator
+  (TMA) streams 64×64 boxes into two shared-memory buffers. A partial tile at the end of the
+  sequence gets zero padding on load. The kernel applies the QKV bias before storing the
+  result. Small or incompatible products use the portable kernels.
+* The published action embedder shifts later weights by 110 elements. Padding the FP16
+  compute copy restores alignment for tensor cores. The file layout stays unchanged.
+  The two inputs of each encoder residual sum share their incoming gradient until the
+  projection has consumed it.
+* The projector keeps its first linear output in FP32 through BatchNorm centering.
+  Fused bias additions stay in FP32 until the GELU or residual result is stored.
+  This preserves small differences between features during normalization.
 * The FP16 encoder has fused attention forward and backward kernels specialized for 257 tokens
-  and 64 channels per head. The backward pass reconstructs probabilities. The small causal
-  attention uses a warp per history and head. Bias, residual and activation work is combined
-  where possible. CUDA Graphs replay the fixed forward and backward passes.
+  and 64 channels per head. They overlap asynchronous tile loads with register work and
+  reconstruct probabilities in the backward pass. In the last block only CLS needs a query.
+  Every patch still contributes keys, values and gradients. The small causal attention uses
+  a warp per history and head. CUDA Graphs replay the fixed forward and backward passes.
 * RGB stays on the GPU if it fits with headroom. Otherwise the executable gathers a batch from
   the mapped file on the host. `LEWM_STREAM=1` forces that path. Set `LEWM_NO_GRAPH=1` or
   `LEWM_NO_FLASH=1` to disable graph replay or specialized attention. `LEWM_PROFILE=1`
   prints a second-step kernel breakdown, excluding optimizer and host work.
 
-On an arm64 Mac, batch 2 with the original 224×224 images took **1,518.9 ms/step**
-in C and **533.5 ms/step** with optional Accelerate. These are short timings over three updates
-after one warmup. The C model passed the full gradient check with 0.0467% relative L2 error
-at batch 4 with dropout enabled.
+### CPU measurements
+
+On an arm64 Mac with Apple Clang 21, batch 2 and the same 224×224 input, we measured
+three runs per build. Each timed three updates after one warmup. Medians were
+1,641.0 ms/step for the original C release, 1,590.6 for the current single-threaded build,
+469.0 with Accelerate and **437.8 with 12 OpenMP threads** (`OMP_WAIT_POLICY=PASSIVE`).
+The threaded and serial builds exported identical weights and running statistics after
+four updates at 1, 4, 8, 12 and 16 threads. At batch 4 with dropout, OpenMP gave
+0.0467% relative gradient L2 error against PyTorch.
 
 ## Scaling beyond this model
 
-On the same H100 we ran the CUDA-only FP16 executable on three larger shapes.
+We also ran the standalone Hopper FP16 executable on three larger shapes.
 Each used batch 8, ten actual optimizer steps, two warmup steps excluded
 from timing and two validation batches. These runs check execution and finite losses.
 The comparisons against PyTorch cover the tiny and two 18M shapes.
 
 | Parameters | ms/step | Windows/s | FP16 activations and scratch, GB | Step 10 loss |
 |---:|---:|---:|---:|---:|
-| 70,903,790 | 30.18 | 265.08 | 2.76 | 0.334 |
-| 295,217,006 | 102.96 | 77.70 | 7.34 | 0.326 |
-| 1,090,580,078 | 336.59 | 23.77 | 14.68 | 0.328 |
+| 70,903,790 | 18.49 | 432.67 | 2.76 | 0.321 |
+| 295,217,006 | 52.11 | 153.53 | 7.34 | 0.322 |
+| 1,090,580,078 | 159.64 | 50.11 | 14.68 | 0.319 |
 
 To try the same model shape on the public data, run
 
 ```sh
-./train_lewm_native_fp16 --data pusht.bin --batch 8 --steps 10 --warmup 2 --val 2 --width 1536 --heads 24 --depth 32
+./train_lewm_hopper --data test.bin --batch 8 --steps 10 --warmup 2 --val 2 --width 1536 --heads 24 --depth 32
 ```
 
 `--plan` builds the graph and counts storage without allocating model tensors.

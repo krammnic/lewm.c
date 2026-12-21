@@ -1,0 +1,31 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--enforce-all]
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 580f4ecf88124e8226fb96231fe92f115d14b339  # v0.17.8
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: c-syntax
+        name: Check C11 syntax and warnings
+        language: system
+        entry: cc -std=c11 -Wall -Wextra -Werror -fsyntax-only
+        files: ^src/.*\.c$
+      - id: benchmark-syntax
+        name: Check benchmark shell syntax
+        language: system
+        entry: bash -n
+        files: ^scripts/benchmark\.sh$

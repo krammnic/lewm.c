@@ -1,6 +1,10 @@
 // nvcc -O3 -std=c++17 -arch=sm_90 -DFP16 train_lewm.cu -o train_lewm_native_fp16
 // Omit -DFP16 for FP32. Add -DUSE_CUBLAS -lcublas to substitute vendor GEMMs.
-// The FP16 kernels target SM80 and newer.
+// The FP16 kernels target SM80 and newer. For Hopper use -DHOPPER
+// and replace -arch=sm_90 with -gencode arch=compute_90a,code=sm_90a.
+#if defined(HOPPER) && (!defined(FP16) || defined(USE_CUBLAS))
+#error "HOPPER requires -DFP16 without -DUSE_CUBLAS"
+#endif
 #if defined(TF32) && !defined(USE_CUBLAS)
 #error "TF32 requires -DUSE_CUBLAS -lcublas"
 #endif
@@ -44,7 +48,7 @@ typedef enum { UNIFORM, ZERO, ONE, NORMAL } Init;
 typedef struct Node {
     Kind kind;
     struct Node *a, *b, *c;
-    int rows, dim, aux, heads, drop, bias, add, fused;
+    int rows, dim, aux, heads, drop, bias, add, fused, fp32_out;
     size_t off, extra, par, run, grad;
     float eps;
     real *x, *g, *cache;
@@ -56,7 +60,7 @@ typedef struct {
     int batch, n, np;
     Node nodes[MAXOPS], *pixels, *actions, *z, *pred;
     Part parts[2*MAXOPS];
-    size_t weights, activations, gradients, scratch, stats, buffers;
+    size_t weights, pad_at, activations, gradients, scratch, stats, buffers;
     float *w, *dw, *m, *v, *bn, *aux, *metrics, *dirs, *projected, *dproj;
     real *arena, *grads, *work, *wp;
     uint8_t *rgb;
@@ -168,6 +172,10 @@ static Node *add(Model *m, Node *a, Node *b) {
 }
 static Node *project(Model *m, Node *a) {
     Node *x = linear(m,a,m->s.proj,1,0);
+    // Keep the projection in FP32 until BatchNorm has subtracted the
+    // feature mean. Rounding twice before centering loses small differences.
+    x->fp32_out=1;
+    if (sizeof(real)==2) m->activations+=align_count(count(x));
     x = norm(m,x,1e-5f,1,1);
     return linear(m,unary(m,GELU,x),m->s.d,1,0);
 }
@@ -184,7 +192,7 @@ static Node *gate(Model *m, Node *x, Node *y, Node *ada, int offset) {
 // action conditioning path need accumulation. No activation-sized gradient clear.
 static void plan_gradients(Model *m) {
     size_t slot[MAXOPS], cap[MAXOPS], top = 0;
-    int free_slot[MAXOPS] = {0}, where[MAXOPS] = {0}, used = 0;
+    int refs[MAXOPS] = {0}, where[MAXOPS] = {0}, used = 0;
     for (int i = m->n; i >= 0; --i) {
         Node *o = i == m->n ? NULL : m->nodes+i;
         Node *inputs[] = {o ? o->a : m->pred, o ? o->b : m->z, o ? o->c : NULL};
@@ -196,18 +204,28 @@ static void plan_gradients(Model *m) {
                 else require(o->kind==GATE || o->kind==MODULATE, "unexpected shared input");
                 continue;
             }
+            // d(a+b) is read by the output projection first, then accumulated
+            // into the residual by LayerNorm. Both can share the incoming gradient.
+            if (o && o->kind==ADD) {
+                int shared=where[i]-1;
+                require(shared>=0 && !o->b->drop, "invalid residual gradient alias");
+                refs[shared]++;
+                where[x-m->nodes]=shared+1;
+                x->grad=slot[shared];
+                continue;
+            }
             size_t want = align_count(count(x));
             int best = -1;
             for (int s=0; s<used; s++)
-                if (free_slot[s] && cap[s]>=want && (best<0 || cap[s]<cap[best])) best=s;
+                if (!refs[s] && cap[s]>=want && (best<0 || cap[s]<cap[best])) best=s;
             if (best<0) {
                 best=used++; slot[best]=top; cap[best]=want; top+=want;
             }
-            free_slot[best]=0; where[x-m->nodes]=best+1; x->grad=slot[best];
+            refs[best]=1; where[x-m->nodes]=best+1; x->grad=slot[best];
         }
         if (o && o->kind!=INPUT) {
             require(where[i]>0, "orphan activation");
-            free_slot[where[i]-1]=1;
+            --refs[where[i]-1];
         }
     }
     m->gradients=top;
@@ -237,6 +255,9 @@ static void build(Model *m, Shape s, int batch) {
     m->z=project(m,norm(m,x,eps,1,0));
     Node *a=m->actions;
     if (s.published) a=linear(m,a,A,1,0);
+    // The 10x10 action embedding and its bias displace later weights by 110
+    // elements. Align only the FP16 compute copy. Master weights and files stay dense.
+    m->pad_at=m->weights;
     a=linear(m,a,s.published ? 4*d : d,1,0);
     a=linear(m,unary(m,SILU,a),d,1,0);
     Node *cond=unary(m,SILU,a);
@@ -278,7 +299,9 @@ static cublasHandle_t handle;
     fprintf(stderr,"%s:%d %s\n",__FILE__,__LINE__,cudaGetErrorString(status_)); exit(1); } } while(0)
 
 static const char *backend =
-#if !defined(USE_CUBLAS) && defined(FP16)
+#ifdef HOPPER
+    "cuda-hopper-fp16";
+#elif !defined(USE_CUBLAS) && defined(FP16)
     "cuda-native-fp16";
 #elif !defined(USE_CUBLAS)
     "cuda-native";
@@ -350,7 +373,7 @@ static void setup(Model *m) {
     BLAS(cublasSetStream(handle,stream));
 #endif
 #ifdef FP16
-    m->wp=(real *)allocate(sizeof(real)*m->weights);
+    m->wp=(real *)allocate(sizeof(real)*(m->weights+7));
 #else
     m->wp=m->w;
 #endif
@@ -373,8 +396,11 @@ static void finish(Model *m) {
 }
 static void run_device(Model *m, int training, void (*compute)(Model *,int)) {
 #ifdef FP16
-    if (!launches)
-        cast_kernel<<<blocks(m->weights),THREADS,0,stream>>>(m->wp,m->w,m->weights);
+    if (!launches) {
+        size_t n=m->pad_at, tail=m->weights-n;
+        cast_kernel<<<blocks(n),THREADS,0,stream>>>(m->wp,m->w,n);
+        cast_kernel<<<blocks(tail),THREADS,0,stream>>>(m->wp+n+((-n)&7),m->w+n,tail);
+    }
 #endif
     if (training && launches==1 && getenv("LEWM_PROFILE")) {
         profiling=true; mark(0); compute(m,1); report_events();
@@ -557,6 +583,26 @@ __global__ void tensor_mm(const real *a,const real *b,V *c,int r,int d,int k,int
             }
         }
     }
+    if constexpr (FULL && !TA && sizeof(V)==2) {
+        if (!add) {
+            // Reuse a completed input panel to gather each warp's 64x32
+            // result into aligned 16-byte writes.
+            __syncthreads();
+            real *tile=(real *)panel+threadIdx.x/32*64*40;
+            #pragma unroll
+            for (int i=0;i<4;i++) for (int j=0;j<4;j++) for (int l=0;l<2;l++) {
+                int offset=(16*i+lane/4+8*l)*40+lane%4*2+8*j;
+                *(unsigned *)(tile+offset)=pair16(alpha*acc[i][4*j+l*2],alpha*acc[i][4*j+l*2+1]);
+            }
+            __syncwarp();
+            #pragma unroll
+            for (int i=0;i<8;i++) {
+                int y=i*8+lane/4, x=lane%4*8;
+                *(uint4 *)(c+(size_t)(row+wr+y)*d+col+wc+x)=*(uint4 *)(tile+y*40+x);
+            }
+            return;
+        }
+    }
     // Store pairs straight from the MMA registers, bypassing shared memory.
     #pragma unroll
     for (int i=0;i<H;i++) for (int j=0;j<4;j++) for (int l=0;l<2;l++) {
@@ -574,6 +620,167 @@ __global__ void tensor_mm(const real *a,const real *b,V *c,int r,int d,int k,int
         }
     }
 }
+
+#ifdef HOPPER
+// Hopper. Each warp group computes 64x192, a complete output row tile
+// for the 192-wide encoder. TMA streams four swizzled 64x64 boxes per K step.
+#include <cudaTypedefs.h>
+static constexpr int HSTAGES=2, HBYTES=4*64*64*sizeof(real), HSMEM=HSTAGES*(HBYTES+8)+1024;
+static CUtensorMap matrix_map(const real *x,int rows,int stride) {
+    static void *entry=nullptr;
+    if (!entry) {
+        cudaDriverEntryPointQueryResult status;
+#if CUDART_VERSION >= 13000
+        GPU(cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled",&entry,12000,cudaEnableDefault,&status));
+#else
+        GPU(cudaGetDriverEntryPoint("cuTensorMapEncodeTiled",&entry,cudaEnableDefault,&status));
+#endif
+        require(entry!=nullptr,"TMA needs cuTensorMapEncodeTiled");
+    }
+    auto encode=reinterpret_cast<PFN_cuTensorMapEncodeTiled_v12000>(entry);
+    cuuint64_t size[]={(unsigned)stride,(unsigned)rows}, pitch[]={stride*sizeof(real)};
+    cuuint32_t box[]={64,64}, step[]={1,1};
+    CUtensorMap map;
+    require(encode(&map,CU_TENSOR_MAP_DATA_TYPE_FLOAT16,2,const_cast<real *>(x),size,pitch,box,step,
+                   CU_TENSOR_MAP_INTERLEAVE_NONE,CU_TENSOR_MAP_SWIZZLE_128B,
+                   CU_TENSOR_MAP_L2_PROMOTION_L2_128B,CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE)==CUDA_SUCCESS,
+            "TMA matrix map failed");
+    return map;
+}
+__device__ __forceinline__ void tma_load(unsigned dst,const CUtensorMap *map,int x,int y,unsigned bar) {
+    asm volatile("cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes "
+                 "[%0], [%1, {%2, %3}], [%4];" ::
+                 "r"(dst),"l"(map),"r"(x),"r"(y),"r"(bar):"memory");
+}
+template<bool TA,bool TB>
+__device__ __forceinline__ void stage_matrix(unsigned dst,unsigned bar,const CUtensorMap *a,
+                                             const CUtensorMap *b,int row,int col,int k) {
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::
+                 "r"(bar),"n"(HBYTES):"memory");
+    tma_load(dst,a,TA?row:k,TA?k:row,bar);
+    #pragma unroll
+    for (int j=0;j<3;j++)
+        tma_load(dst+8192*(j+1),b,TB?k:col+j*64,TB?col+j*64:k,bar);
+}
+__device__ __forceinline__ unsigned long long matrix_desc(unsigned addr,bool trans,int i) {
+    // All offsets are in 16-byte units. A transposed K step advances 16 rows.
+    return (1ull<<62) | (64ull<<32) | ((trans?512ull:1ull)<<16) |
+           ((addr+i*(trans?2048:32))>>4);
+}
+template<bool TA,bool TB>
+__device__ __forceinline__ void group_mma(float *f,unsigned panel,int i) {
+    auto a=matrix_desc(panel,TA,i), b=matrix_desc(panel+8192,!TB,i);
+    asm volatile("{ .reg .pred p; setp.ne.b32 p, 1, 0;\n"
+                 "wgmma.mma_async.sync.aligned.m64n192k16.f32.f16.f16 {"
+                 "%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,"
+                 "%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31,"
+                 "%32,%33,%34,%35,%36,%37,%38,%39,%40,%41,%42,%43,%44,%45,%46,%47,"
+                 "%48,%49,%50,%51,%52,%53,%54,%55,%56,%57,%58,%59,%60,%61,%62,%63,"
+                 "%64,%65,%66,%67,%68,%69,%70,%71,%72,%73,%74,%75,%76,%77,%78,%79,"
+                 "%80,%81,%82,%83,%84,%85,%86,%87,%88,%89,%90,%91,%92,%93,%94,%95"
+                 "}, %96, %97, p, 1, 1, %98, %99; }"
+                 : "+f"(f[0]),"+f"(f[1]),"+f"(f[2]),"+f"(f[3]),"+f"(f[4]),"+f"(f[5]),
+                   "+f"(f[6]),"+f"(f[7]),"+f"(f[8]),"+f"(f[9]),"+f"(f[10]),"+f"(f[11]),
+                   "+f"(f[12]),"+f"(f[13]),"+f"(f[14]),"+f"(f[15]),"+f"(f[16]),"+f"(f[17]),
+                   "+f"(f[18]),"+f"(f[19]),"+f"(f[20]),"+f"(f[21]),"+f"(f[22]),"+f"(f[23]),
+                   "+f"(f[24]),"+f"(f[25]),"+f"(f[26]),"+f"(f[27]),"+f"(f[28]),"+f"(f[29]),
+                   "+f"(f[30]),"+f"(f[31]),"+f"(f[32]),"+f"(f[33]),"+f"(f[34]),"+f"(f[35]),
+                   "+f"(f[36]),"+f"(f[37]),"+f"(f[38]),"+f"(f[39]),"+f"(f[40]),"+f"(f[41]),
+                   "+f"(f[42]),"+f"(f[43]),"+f"(f[44]),"+f"(f[45]),"+f"(f[46]),"+f"(f[47]),
+                   "+f"(f[48]),"+f"(f[49]),"+f"(f[50]),"+f"(f[51]),"+f"(f[52]),"+f"(f[53]),
+                   "+f"(f[54]),"+f"(f[55]),"+f"(f[56]),"+f"(f[57]),"+f"(f[58]),"+f"(f[59]),
+                   "+f"(f[60]),"+f"(f[61]),"+f"(f[62]),"+f"(f[63]),"+f"(f[64]),"+f"(f[65]),
+                   "+f"(f[66]),"+f"(f[67]),"+f"(f[68]),"+f"(f[69]),"+f"(f[70]),"+f"(f[71]),
+                   "+f"(f[72]),"+f"(f[73]),"+f"(f[74]),"+f"(f[75]),"+f"(f[76]),"+f"(f[77]),
+                   "+f"(f[78]),"+f"(f[79]),"+f"(f[80]),"+f"(f[81]),"+f"(f[82]),"+f"(f[83]),
+                   "+f"(f[84]),"+f"(f[85]),"+f"(f[86]),"+f"(f[87]),"+f"(f[88]),"+f"(f[89]),
+                   "+f"(f[90]),"+f"(f[91]),"+f"(f[92]),"+f"(f[93]),"+f"(f[94]),"+f"(f[95])
+                 : "l"(a),"l"(b),"n"(int(TA)),"n"(int(!TB)) : "memory");
+}
+template<bool TA,bool TB,class V>
+__global__ void hopper_mm(const __grid_constant__ CUtensorMap a,const __grid_constant__ CUtensorMap b,
+                          V *c,int rows,int d,int k,const float *bias) {
+    extern __shared__ __align__(16) unsigned char storage[];
+    unsigned sm=(__cvta_generic_to_shared(storage)+1023)&~1023u, bars=sm+HSTAGES*HBYTES;
+    int row=blockIdx.y*64, col=blockIdx.x*192;
+    int first=blockIdx.z*64, step=gridDim.z*64;
+    if (!threadIdx.x) {
+        #pragma unroll
+        for (int j=0;j<HSTAGES;j++)
+            asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;"::"r"(bars+j*8):"memory");
+        asm volatile("fence.proxy.async.shared::cta;":::"memory");
+        #pragma unroll
+        for (int j=0;j<HSTAGES;j++)
+            if (first+j*step<k)
+                stage_matrix<TA,TB>(sm+j*HBYTES,bars+j*8,&a,&b,row,col,first+j*step);
+    }
+    __syncthreads();
+    float f[96]={};
+    #pragma unroll
+    for (int i=0;i<96;i++) asm volatile("" : "+f"(f[i]));
+    asm volatile("wgmma.fence.sync.aligned;":::"memory");
+    // A barrier flips phase on each completed load. Reuse its panel
+    // only after every warp has retired the corresponding MMA group.
+    int stage=0, phase=0;
+    for (int z=first;z<k;z+=step) {
+        unsigned panel=sm+stage*HBYTES, bar=bars+stage*8;
+        int ready;
+        do {
+            asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; "
+                         "selp.b32 %0, 1, 0, p; }":"=r"(ready):"r"(bar),"r"(phase):"memory");
+        } while (!ready);
+        #pragma unroll
+        for (int i=0;i<4;i++) group_mma<TA,TB>(f,panel,i);
+        asm volatile("wgmma.commit_group.sync.aligned; wgmma.wait_group.sync.aligned 0;":::"memory");
+        if (z+HSTAGES*step<k) {
+            __syncthreads();
+            if (!threadIdx.x) stage_matrix<TA,TB>(panel,bar,&a,&b,row,col,z+HSTAGES*step);
+        }
+        if (++stage==HSTAGES) { stage=0; phase^=1; }
+    }
+    // Each warp gathers its fragment into vectors so the output writes
+    // cover full memory sectors. Reuse shared storage after TMA is finished.
+    if constexpr (std::is_same<V,float>::value) {
+        row+=threadIdx.x/32*16+threadIdx.x%32/4;
+        col+=threadIdx.x%4*2;
+        #pragma unroll
+        for (int j=0;j<24;j++) for (int h=0;h<2;h++) {
+            size_t pos=(size_t)(row+8*h)*d+col+8*j;
+            float x=f[4*j+2*h], y=f[4*j+2*h+1];
+            if (gridDim.z>1) { atomicAdd(c+pos,x); atomicAdd(c+pos+1,y); }
+            else *(float2 *)(c+pos)=make_float2(x,y);
+        }
+    } else {
+        __syncthreads();
+        real *tile=(real *)storage+threadIdx.x/32*16*200;
+        row+=threadIdx.x/32*16;
+        int lane=threadIdx.x%32;
+        #pragma unroll
+        for (int j=0;j<24;j++) for (int h=0;h<2;h++) {
+            int u=(lane/4+8*h)*200+lane%4*2+8*j;
+            float x=f[4*j+2*h], y=f[4*j+2*h+1];
+            if (TB && bias) {
+                int i=col+lane%4*2+8*j;
+                x=(float)(real)x+bias[i];
+                y=(float)(real)y+bias[i+1];
+            }
+            *(unsigned *)(tile+u)=pair16(x,y);
+        }
+        __syncwarp();
+        #pragma unroll
+        for (int j=0;j<12;j++) {
+            int r=j/3*4+lane/8, x=j%3*64+lane%8*8;
+            if (row+r<rows)
+                *(uint4 *)(c+(size_t)(row+r)*d+col+x)=*(uint4 *)(tile+r*200+x);
+        }
+    }
+}
+static void setup_hopper() {
+    GPU(cudaFuncSetAttribute(hopper_mm<false,true,real>,cudaFuncAttributeMaxDynamicSharedMemorySize,HSMEM));
+    GPU(cudaFuncSetAttribute(hopper_mm<false,false,real>,cudaFuncAttributeMaxDynamicSharedMemorySize,HSMEM));
+    GPU(cudaFuncSetAttribute(hopper_mm<true,false,float>,cudaFuncAttributeMaxDynamicSharedMemorySize,HSMEM));
+}
+#endif
 #endif
 
 template<bool TA, bool TB, class U, class V>
@@ -587,7 +794,7 @@ static void mm(int r, int d, int k, float alpha, const U *a, int sa, const U *b,
             constexpr int M=TA?64:128;
             int nx=(d+63)/64, ny=(r+M-1)/M, parts=1;
             if (TA && sizeof(V)==4 && !add && k>=512) {
-                parts=max(1,min(1024/(nx*ny),k/256));
+                parts=max(1,min(528/(nx*ny),k/256));
                 if (parts>1) GPU(cudaMemsetAsync(c,0,(size_t)r*d*sizeof(float),stream));
             }
             dim3 grid(nx,ny,parts);
@@ -636,35 +843,30 @@ static void prepare(Model *m) {
 }
 
 // Four-wide loads for the large encoder matrices, with a scalar path for
-// odd shapes and the predictor dropout. Cast to the storage type at the
-// bias boundary, matching separate bias and activation launches.
+// odd shapes and predictor dropout. Keep the sum with the bias in FP32
+// through GELU or the residual addition, then round the output once.
 template<class U> struct alignas(4*sizeof(U)) Vec4 { U v[4]; };
 template<Kind K,bool BACK>
-__global__ void vector_kernel(real *dst, real *other, const real *src, const real *rhs,
+__global__ void vector_kernel(real *dst, const real *src, const real *rhs,
                                const float *bias, int size, int cols) {
     int i=blockDim.x*blockIdx.x+threadIdx.x;
     if (i>=size) return;
     Vec4<real> a=((const Vec4<real> *)src)[i], b, result;
-    Vec4<float> w;
-    if ((K==GELU && BACK) || (K==ADD && !BACK)) b=((const Vec4<real> *)rhs)[i];
-    if (K!=ADD || !BACK) w=((const Vec4<float> *)bias)[i%cols];
+    if ((K==GELU && BACK) || K==ADD) b=((const Vec4<real> *)rhs)[i];
+    Vec4<float> w=((const Vec4<float> *)bias)[i%cols];
     #pragma unroll
     for (int j=0;j<4;j++) {
-        if (K==ADD && BACK) result.v[j]=a.v[j];
-        else {
-            float x=(float)(real)((float)a.v[j]+w.v[j]);
-            if (K==GELU) {
-                float cdf=.5f*(1.f+erff(.70710678118655f*x));
-                result.v[j]=BACK?(float)b.v[j]*(cdf+.39894228040143f*x*__expf(-.5f*x*x)):x*cdf;
-            } else if (K==ADD) result.v[j]=x+(float)b.v[j];
-            else result.v[j]=x;
-        }
+        float x=(float)a.v[j]+w.v[j];
+        if (K==GELU) {
+            float cdf=.5f*(1.f+erff(.70710678118655f*x));
+            result.v[j]=BACK?(float)b.v[j]*(cdf+.39894228040143f*x*__expf(-.5f*x*x)):x*cdf;
+        } else if (K==ADD) result.v[j]=x+(float)b.v[j];
+        else result.v[j]=x;
     }
     ((Vec4<real> *)dst)[i]=result;
-    if (K==ADD && BACK) ((Vec4<real> *)other)[i]=result;
 }
-template<bool BACK>
-__global__ void bias_kernel(real *x, const float *bias, int size, int d, float rate,
+template<bool BACK,class V>
+__global__ void bias_kernel(V *x, const float *bias, int size, int d, float rate,
                             const unsigned *rng, unsigned salt) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i<size) {
@@ -674,19 +876,23 @@ __global__ void bias_kernel(real *x, const float *bias, int size, int d, float r
 }
 // Each warp accumulates adjacent channels over a strip of rows. A block
 // emits only one atomic add per channel, including affine LayerNorm gradients.
-template<bool NORM>
+template<bool NORM,bool FULL>
 __global__ void column_sum(float *dw, const real *grad, const real *in, const float *stats,
                            int rows, int d) {
     __shared__ float scratch[2][8][32];
     int lane=threadIdx.x%32, warp=threadIdx.x/32, j=blockIdx.x*32+lane;
     float a=0, b=0;
-    if (j<d) for (int base=blockIdx.y*64;base<rows;base+=gridDim.y*64)
-        for (int r=base+warp;r<min(rows,base+64);r+=8) {
+    if (FULL || j<d) for (int base=blockIdx.y*64;base<rows;base+=gridDim.y*64) {
+        #pragma unroll
+        for (int u=0;u<8;u++) {
+            int r=base+warp+8*u;
+            if (!FULL && r>=rows) break;
             int i=r*d+j;
             float g=(float)grad[i];
             a+=g;
             if (NORM) b+=g*((float)in[i]-stats[r])*stats[r+rows];
         }
+    }
     scratch[0][warp][lane]=a;
     if (NORM) scratch[1][warp][lane]=b;
     __syncthreads();
@@ -704,22 +910,57 @@ template<bool NORM>
 static void columns(float *dw, Node *o) {
     int ny=(o->rows+63)/64; if (ny>65535) ny=65535;
     GPU(cudaMemsetAsync(dw,0,(NORM?2:1)*o->dim*sizeof(float),stream));
-    column_sum<NORM><<<dim3((o->dim+31)/32,ny),256,0,stream>>>(
-        dw,o->g,o->a->x,o->stats,o->rows,o->dim);
+    dim3 grid((o->dim+31)/32,ny);
+    if (!(o->rows%64 || o->dim%32))
+        column_sum<NORM,true><<<grid,256,0,stream>>>(dw,o->g,o->a->x,o->stats,o->rows,o->dim);
+    else column_sum<NORM,false><<<grid,256,0,stream>>>(dw,o->g,o->a->x,o->stats,o->rows,o->dim);
+}
+// Returns whether the GEMM already applied the bias.
+template<bool TA,bool TB,class V>
+static bool dense_mm(int r,int d,int k,const real *a,const real *b,V *c,int add,
+                     const float *bias=nullptr) {
+    int sa=TA?r:k, sb=TB?k:d;
+#ifdef HOPPER
+    // A partial final token tile is zero-filled by TMA. It lies along M
+    // for the forward and input gradients, along K for the weight gradient.
+    if (!add && max(r,k)>=4096 && r<=64*65535 &&
+        !((TA?r:k)%64 || d%192 || uintptr_t(a)%16 || uintptr_t(b)%16)) {
+        int nx=d/192, ny=(r+63)/64;
+        // Roughly two blocks per SM on H100, keeping FP32 atomics bounded.
+        int parts=TA?max(1,min(264/(nx*ny),k/256)):1;
+        if (parts>1) GPU(cudaMemsetAsync(c,0,(size_t)r*d*sizeof(float),stream));
+        hopper_mm<TA,TB><<<dim3(nx,ny,parts),128,HSMEM,stream>>>(
+            matrix_map(a,TA?k:r,sa),matrix_map(b,TB?d:k,sb),c,r,d,k,bias);
+        return bias!=nullptr;
+    }
+#endif
+    mm<TA,TB>(r,d,k,1,a,sa,b,sb,add,c,d);
+    return false;
 }
 static void dense(Model *m, Node *o, int back, float rate, unsigned salt) {
     Node *a=o->a;
     int r=o->rows, k=a->dim, d=o->dim;
     real *w=m->wp+o->par;
+#ifdef FP16
+    if (o->par>=m->pad_at) w+=(-m->pad_at)&7;
+#endif
     float *dw=m->dw+o->par;
     const float *bias=m->w+o->par+(size_t)d*k;
     if (!back) {
-        mm<0,1>(r,d,k,1,a->x,k,w,k,0,o->x,d);
+        if (o->fp32_out) {
+            float *out=(float *)o->x;
+            mm<0,1>(r,d,k,1,a->x,k,w,k,0,out,d);
+            mark(LINEAR);
+            bias_kernel<false><<<blocks(count(o)),THREADS,0,stream>>>(
+                out,bias,count(o),d,0,m->rng,salt);
+            return;
+        }
+        bool done=dense_mm<0,1>(r,d,k,a->x,w,o->x,0,o->bias && !o->fused && !rate?bias:nullptr);
         mark(LINEAR);
-        if (o->bias && !o->fused) {
+        if (o->bias && !o->fused && !done) {
             if (!rate && d%4==0 && (size_t)bias%16==0)
                 vector_kernel<LINEAR,false><<<blocks(count(o)/4),THREADS,0,stream>>>(
-                    o->x,NULL,o->x,NULL,bias,count(o)/4,d/4);
+                    o->x,o->x,NULL,bias,count(o)/4,d/4);
             else bias_kernel<false><<<blocks(count(o)),THREADS,0,stream>>>(
                 o->x,bias,count(o),d,rate,m->rng,salt);
         }
@@ -728,9 +969,9 @@ static void dense(Model *m, Node *o, int back, float rate, unsigned salt) {
             o->g,NULL,count(o),d,rate,m->rng,salt);
         if (o->bias) columns<false>(dw+(size_t)d*k,o);
         mark(14);
-        mm<1,0>(d,k,r,1,o->g,d,a->x,k,0,dw,k);
+        dense_mm<1,0>(d,k,r,o->g,a->x,dw,0);
         mark(15);
-        if (a->kind!=INPUT) mm<0,0>(r,k,d,1,o->g,d,w,k,o->add,a->g,k);
+        if (a->kind!=INPUT) dense_mm<0,0>(r,k,d,o->g,w,a->g,o->add);
     }
 }
 
@@ -770,8 +1011,8 @@ __global__ void ln_warp(real *out, real *dx, const real *in, const real *dy,
     }
 }
 
-template<bool BNORM, bool BACK>
-__global__ void norm_block(real *out, real *dx, const real *in, const real *dy,
+template<bool BNORM, bool BACK,class U>
+__global__ void norm_block(real *out, real *dx, const U *in, const real *dy,
                             const float *w, float *dw, float *run, float *stats, int rows,
                             int d, float eps, int add, int training) {
     int r=blockIdx.x, n=BNORM?rows:d, groups=BNORM?d:rows;
@@ -830,9 +1071,9 @@ static void launch_norm(Model *m, Node *o, int training) {
         if (d==192) WARP_NORM(192); else WARP_NORM(32);
         #undef WARP_NORM
     } else {
-        #define BLOCK_NORM(B) norm_block<B,BACK><<<B?d:r,128,0,stream>>>( \
-            o->x,o->a->g,o->a->x,o->g,w,dw,m->bn+o->run,o->stats,r,d,o->eps,o->add,training)
-        if (bn) BLOCK_NORM(true); else BLOCK_NORM(false);
+        #define BLOCK_NORM(B,U) norm_block<B,BACK><<<B?d:r,128,0,stream>>>( \
+            o->x,o->a->g,(const U *)o->a->x,o->g,w,dw,m->bn+o->run,o->stats,r,d,o->eps,o->add,training)
+        if (bn) BLOCK_NORM(true,float); else BLOCK_NORM(false,real);
         #undef BLOCK_NORM
     }
 }
@@ -863,8 +1104,7 @@ __global__ void pointwise(real *x, const real *dy, const real *a, real *da,
         if (!BACK) x[i]=(float)a[p]+w[i%(T*d)];
         else { da[p]=(float)da[p]+g; atomicAdd(dw+i%(T*d),g); }
     } else if (K==ADD) {
-        if (!BACK) x[i]=(float)a[i]+(float)(real)((float)b[i]+w[j]);
-        else { da[i]=g; db[i]=g; }
+        x[i]=(float)a[i]+((float)b[i]+w[j]);
     } else if (K==MODULATE) {
         int p=(6*r+aux)*d+j;
         if (!BACK) x[i]=(float)a[i]*(1+(float)b[p+d])+(float)b[p];
@@ -874,7 +1114,7 @@ __global__ void pointwise(real *x, const real *dy, const real *a, real *da,
         if (!BACK) x[i]=(float)a[i]+(float)b[i]*(float)c[p];
         else { da[i]=g; db[i]=g*(float)c[p]; dc[p]=g*(float)b[i]; }
     } else if (K==GELU) {
-        float v=w?(float)(real)((float)a[i]+w[j]):(float)a[i], z=.5f*(1+erff(.70710678118655f*v));
+        float v=w?(float)a[i]+w[j]:(float)a[i], z=.5f*(1+erff(.70710678118655f*v));
         if (!BACK) x[i]=v*z;
         else da[i]=g*(z+.39894228040143f*v*expf(-.5f*v*v));
     } else if (K==SILU) {
@@ -889,10 +1129,10 @@ static void element_launch(Model *m, Node *o) {
         int n=count(o)/4;
         if (o->kind==GELU)
             vector_kernel<GELU,BACK><<<blocks(n),THREADS,0,stream>>>(
-                BACK?a->g:o->x,NULL,a->x,o->g,m->w+o->par,n,o->dim/4);
+                BACK?a->g:o->x,a->x,o->g,m->w+o->par,n,o->dim/4);
         else
-            vector_kernel<ADD,BACK><<<blocks(n),THREADS,0,stream>>>(
-                BACK?a->g:o->x,b->g,BACK?o->g:b->x,a->x,m->w+o->par,n,o->dim/4);
+            vector_kernel<ADD,false><<<blocks(n),THREADS,0,stream>>>(
+                o->x,b->x,a->x,m->w+o->par,n,o->dim/4);
         return;
     }
     if (BACK && (o->kind==EMBED || o->kind==HISTORY))
@@ -909,6 +1149,7 @@ static void element_launch(Model *m, Node *o) {
     #undef POINT
 }
 static void element(Model *m, Node *o, int back) {
+    if (back && o->kind==ADD) return; // shared by the planner
     if (back) element_launch<true>(m,o); else element_launch<false>(m,o);
 }
 
@@ -1013,7 +1254,55 @@ static void softmax(real *prob, real *ds, int rows, int n) {
 // owns 16 outputs. Modes 0/1/2 compute O, dQ and (dK,dV) respectively.
 // The reverse traversals reconstruct probabilities from row statistics;
 // no quadratic score or score-gradient buffer is read or written.
-static constexpr int SEQ=257, PAD=272, LD=72, WARPS=9;
+static constexpr int SEQ=257, PAD=272, PITCH=(SEQ+7)&~7, LD=72;
+// Only CLS queries the final layer. Cooperatively load the 257 keys
+// (or values in reverse), then accumulate one dot product per thread.
+template<bool BACK>
+__global__ void cls_scores(const real *qkv,const real *dy,real *scores,int heads) {
+    __shared__ real right[SEQ][66];
+    int d=heads*64, offset=blockIdx.x%heads*64, f=blockIdx.x/heads;
+    const real *q=qkv+(size_t)f*SEQ*3*d+offset;
+    const real *left=BACK?dy+f*d+offset:q;
+    for (int i=threadIdx.x;i<SEQ*32;i+=blockDim.x) {
+        int r=i/32, c=2*(i%32);
+        *(unsigned *)(right[r]+c)=*(const unsigned *)(q+(3*r+(BACK?2:1))*d+c);
+    }
+    __syncthreads();
+    for (int t=threadIdx.x;t<SEQ;t+=blockDim.x) {
+        float s=0;
+        #pragma unroll
+        for (int i=0;i<64;i++) s+=(float)left[i]*(float)right[t][i];
+        scores[blockIdx.x*PITCH+t]=BACK?s:s*.125f;
+    }
+}
+template<bool BACK>
+__global__ void cls_values(const real *qkv,const real *dy,real *out,real *grad,
+                           const real *p,const real *ds,int heads) {
+    int d=heads*64, offset=blockIdx.x%heads*64+threadIdx.x, f=blockIdx.x/heads;
+    size_t base=(size_t)f*SEQ*3*d+offset;
+    float x=BACK?(float)qkv[base]:0, g=BACK?(float)dy[f*d+offset]:0, sum=0;
+    #pragma unroll 8
+    for (int t=0;t<SEQ;t++) {
+        size_t at=base+(size_t)t*3*d;
+        int j=blockIdx.x*PITCH+t;
+        if (BACK) {
+            float s=(float)ds[j];
+            sum+=s*(float)qkv[at+d];
+            if (t) grad[at]=0;
+            grad[at+d]=.125f*s*x;
+            grad[at+2*d]=(float)p[j]*g;
+        } else sum+=(float)p[j]*(float)qkv[at+2*d];
+    }
+    if (BACK) grad[base]=sum*.125f; else out[f*d+offset]=sum;
+}
+// Fewer warps per block for the register-heavy dK/dV pass.
+template<int MODE> constexpr int warps=MODE==2?6:9;
+template<int MODE> constexpr int tiles=(PAD/16+warps<MODE>-1)/warps<MODE>;
+__device__ __forceinline__ void copy_vec(real *dst,const real *src,bool valid) {
+    unsigned sm=__cvta_generic_to_shared(dst);
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::
+                 "r"(sm),"l"(src),"r"(valid?16:0):"memory");
+}
 static constexpr int SHMEM=2*PAD*LD*sizeof(real)+3*PAD*sizeof(float);
 
 __device__ __forceinline__ unsigned fetch_pair(const real *x,int r,int stride,int c) {
@@ -1035,7 +1324,7 @@ __device__ __forceinline__ void save_rows(real *x,int stride,int row,int col,flo
     }
 }
 template<int MODE>
-__global__ void flash(const real *__restrict__ qkv, real *out, real *dqkv, const real *dy,
+__global__ void __launch_bounds__(warps<MODE>*32,2) flash(const real *__restrict__ qkv, real *out, real *dqkv, const real *dy,
                       float *stats, int heads) {
     extern __shared__ __align__(16) unsigned char storage[];
     real *keys=(real *)storage, *values=keys+PAD*LD;
@@ -1044,21 +1333,21 @@ __global__ void flash(const real *__restrict__ qkv, real *out, real *dqkv, const
     size_t qbase=(size_t)frame*SEQ*3*d+h*64, obase=(size_t)frame*SEQ*d+h*64;
     const real *q=qkv+qbase, *k=q+d, *v=k+d;
     float *rows=stats+blockIdx.x*SEQ*3;
+    constexpr int WARPS=warps<MODE>;
     int lane=threadIdx.x%32, warp=threadIdx.x/32+blockIdx.y*WARPS;
     int r=warp*16+lane/4, c=(lane%4)*2;
     // Shared K,V for the row pass. Shared Q,dO for the column pass.
     for (int i=threadIdx.x;i<PAD*8;i+=WARPS*32) {
         int row=i/8, col=(i%8)*8;
-        uint4 zero=make_uint4(0,0,0,0);
-        *(uint4 *)(keys+row*LD+col)=row<SEQ?
-            *(const uint4 *)((MODE==2?q:k)+row*3*d+col):zero;
-        *(uint4 *)(values+row*LD+col)=row<SEQ?
-            *(const uint4 *)(MODE==2?dy+obase+row*d+col:v+row*3*d+col):zero;
+        const real *src0=MODE==2?q:k, *src1=MODE==2?dy+obase:v;
+        int offset=row<SEQ?row*d:0;
+        copy_vec(keys+row*LD+col,src0+offset*3+col,row<SEQ);
+        copy_vec(values+row*LD+col,src1+offset*(MODE==2?1:3)+col,row<SEQ);
     }
+    asm volatile("cp.async.commit_group;":::"memory");
     if (MODE==2) for (int i=threadIdx.x;i<PAD;i+=WARPS*32)
         for (int j=0;j<3;j++) shared_stats[j*PAD+i]=i<SEQ?rows[j*SEQ+i]:0.f;
-    __syncthreads();
-    if (warp>=17) return;
+
     uint4 a[4], b[4];
     float acc[32]={}, dv[32]={}, mx[2]={-INFINITY,-INFINITY}, den[2]={}, dot[2]={};
     #pragma unroll
@@ -1083,6 +1372,9 @@ __global__ void flash(const real *__restrict__ qkv, real *out, real *dqkv, const
             if (row<SEQ && c==0) rows[row+2*SEQ]=dot[i];
         }
     }
+    asm volatile("cp.async.wait_group 0;":::"memory");
+    __syncthreads();
+    if (warp>=PAD/16) return;
     #pragma unroll 1
     for (int start=0;start<PAD;start+=16) {
         int base=(start+lane%16)*LD+(lane/16)*8;
@@ -1169,8 +1461,21 @@ static void attend(Model *m, Node *o, int back, float rate, unsigned salt) {
         return;
     }
 #ifdef FP16
-    if (fast_attn && n==257 && q==n && k==64) {
-        #define FLASH(MODE) flash<MODE><<<dim3(b*h,2),WARPS*32,SHMEM,stream>>>( \
+    if (fast_attn && n==SEQ && q==1 && k==64) {
+        real *p=o->cache, *ds=m->work;
+        if (!back) {
+            cls_scores<false><<<b*h,256,0,stream>>>(in,NULL,p,h);
+            softmax<false>(p,ds,b*h,n);
+            cls_values<false><<<b*h,64,0,stream>>>(in,NULL,o->x,NULL,p,NULL,h);
+        } else {
+            cls_scores<true><<<b*h,256,0,stream>>>(in,o->g,ds,h);
+            softmax<true>(p,ds,b*h,n);
+            cls_values<true><<<b*h,64,0,stream>>>(in,o->g,NULL,g,p,ds,h);
+        }
+        return;
+    }
+    if (fast_attn && n==SEQ && q==n && k==64) {
+        #define FLASH(MODE) flash<MODE><<<dim3(b*h,tiles<MODE>),warps<MODE>*32,SHMEM,stream>>>( \
             in,o->x,g,o->g,(float *)o->cache,h)
         if (!back) FLASH(0);
         else { FLASH(1); FLASH(2); }
@@ -1299,7 +1604,7 @@ __global__ void clip(float *stats) {
     stats[2]=sqrtf(stats[2]); stats[3]=fminf(1,1.f/(stats[2]+1e-6f));
 }
 __global__ void adamw(float *w, real *wp, const float *dw, float *m, float *v, size_t n,
-                      const float *stats, float lr, float cm, float cv) {
+                      const float *stats, float lr, float cm, float cv, size_t pad_at) {
     size_t i=(size_t)blockIdx.x*blockDim.x+threadIdx.x;
     if (i<n) {
         float g=dw[i]*stats[3];
@@ -1308,7 +1613,7 @@ __global__ void adamw(float *w, real *wp, const float *dw, float *m, float *v, s
         float next=w[i]*(1-lr*.001f)-lr*(a*cm)/(sqrtf(s*cv)+1e-8f);
         w[i]=next;
 #ifdef FP16
-        wp[i]=next;
+        wp[i+(i>=pad_at?(-pad_at)&7:0)]=next;
 #endif
     }
 }
@@ -1317,7 +1622,7 @@ static void update(Model *m, int step, float lr) {
     norm_sq<<<1024,THREADS,0,stream>>>(m->dw,m->weights,m->metrics);
     clip<<<1,1,0,stream>>>(m->metrics);
     adamw<<<blocks(m->weights),THREADS,0,stream>>>(m->w,m->wp,m->dw,m->m,m->v,m->weights,
-                                                  m->metrics,lr,cm,cv);
+                                                  m->metrics,lr,cm,cv,m->pad_at);
     GPU(cudaGetLastError());
 }
 
@@ -1608,6 +1913,9 @@ int main(int argc, char **argv) {
     }
     printf("fused_attention=%d\n",(int)fast_attn);
 #endif
+#ifdef HOPPER
+    if (!plan) setup_hopper();
+#endif
     build(m,s,batch);
     m->dropout=dropout;
     printf("backend=%s bytes_per_activation=%zu parameters=%zu batch=%d side=%d patch=%d "
@@ -1618,7 +1926,7 @@ int main(int argc, char **argv) {
     size_t free_mem, total_mem;
     GPU(cudaMemGetInfo(&free_mem,&total_mem));
     size_t minimum=16*m->weights+sizeof(real)*(m->activations+m->gradients+m->scratch);
-    if (sizeof(real)==2) minimum+=sizeof(real)*m->weights;
+    if (sizeof(real)==2) minimum+=sizeof(real)*(m->weights+7);
     require(minimum<=free_mem,"model exceeds free device memory, see --plan");
     require(path!=NULL,"--data is required");
     require((!dump || strcmp(dump,path)) && (!out || strcmp(out,path)) && (!save || strcmp(save,path)),

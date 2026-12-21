@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 typedef float real;
 
@@ -244,6 +247,8 @@ static void build(Model *m, Shape s, int batch) {
 static const char *backend =
 #ifdef USE_BLAS
     "c-blas";
+#elif defined(_OPENMP)
+    "c-openmp";
 #else
     "c";
 #endif
@@ -263,6 +268,18 @@ static void mm(int ta, int tb, int r, int d, int k, float alpha,
     cblas_sgemm(CblasRowMajor,ta?CblasTrans:CblasNoTrans,tb?CblasTrans:CblasNoTrans,
                 r,d,k,alpha,a,sa,b,sb,(float)add,c,sc);
 #else
+#ifdef _OPENMP
+    // A worker owns every K panel of its output rows. No partial sums
+    // cross threads, so the accumulation order is identical to serial C.
+    if (r>=64 && (size_t)r*d*k>=4000000 && !omp_in_parallel()) {
+        int chunk=r>=1024?64:16;
+        #pragma omp parallel for schedule(static)
+        for (int i=0;i<r;i+=chunk)
+            mm(ta,tb,r-i<chunk?r-i:chunk,d,k,alpha,a+(size_t)i*(ta?1:sa),sa,b,sb,
+               add,c+(size_t)i*sc,sc);
+        return;
+    }
+#endif
     enum { K=64, N=64 };
     if (!add) for (int i=0;i<r;i++) memset(c+(size_t)i*sc,0,d*sizeof(float));
     for (int j=0;j<d;j+=N) for (int l=0;l<k;l+=K) {
@@ -311,14 +328,17 @@ static void dense(Model *m, Node *o, int back, float rate, uint32_t seed) {
     size_t off=(size_t)d*k;
     if (!back) {
         mm(0,1,r,d,k,1,a->x,k,w,k,0,o->x,d);
-        if (o->bias) for (size_t i=0;i<count(o);i++)
-            o->x[i]=(o->x[i]+w[off+i%d])*mask(rate,seed,(uint32_t)i);
+        if (o->bias) for (int i=0;i<r;i++) for (int j=0;j<d;j++) {
+            size_t t=(size_t)i*d+j;
+            o->x[t]=(o->x[t]+w[off+j])*mask(rate,seed,(uint32_t)t);
+        }
     } else {
         if (o->bias) {
             memset(dw+off,0,d*sizeof(float));
-            for (size_t i=0;i<count(o);i++) {
-                o->g[i]*=mask(rate,seed,(uint32_t)i);
-                dw[off+i%d]+=o->g[i];
+            for (int i=0;i<r;i++) for (int j=0;j<d;j++) {
+                size_t t=(size_t)i*d+j;
+                if (rate) o->g[t]*=mask(rate,seed,(uint32_t)t);
+                dw[off+j]+=o->g[t];
             }
         }
         mm(1,0,d,k,r,1,o->g,d,a->x,k,0,dw,k);
@@ -377,10 +397,14 @@ static void attend(Model *m, Node *o, int back, float rate, uint32_t seed) {
     int n=o->aux, d=o->dim, h=o->heads, k=d/h, b=o->a->rows/n, q=o->rows/b;
     float scale=1.f/sqrtf((float)k);
     if (back && q<n) memset(o->a->g,0,count(o->a)*sizeof(float));
+#ifdef _OPENMP
+    #pragma omp parallel for collapse(2) if(n>=64)
+#endif
     for (int f=0;f<b;f++) for (int j=0;j<h;j++) {
         size_t in=(size_t)f*n*3*d+j*k, out=(size_t)f*q*d+j*k, pos=(size_t)(f*h+j)*q*n;
         float *Q=o->a->x+in, *K=Q+d, *V=K+d, *prob=o->cache+pos;
-        float *P=rate?m->work:prob, *ds=m->work+q*n;
+        // Each (frame, head) owns two score matrices in the scratch arena.
+        float *scratch=m->work+2*pos, *P=rate?scratch:prob, *ds=scratch+q*n;
         if (!back) {
             mm(0,1,q,n,k,scale,Q,3*d,K,3*d,0,prob,n);
             for (int i=0;i<q;i++) {
@@ -419,6 +443,9 @@ static void element(Model *m, Node *o, int back, float rate, uint32_t seed) {
         if (o->kind==HISTORY) memset(dw,0,T*d*sizeof(float));
         if (o->kind==CLS) memset(a->g,0,count(a)*sizeof(float));
     }
+#ifdef _OPENMP
+    #pragma omp parallel for if(count(o)>=65536 && (o->kind==GELU || o->kind==ADD))
+#endif
     for (size_t i=0;i<count(o);i++) {
         size_t r=i/d, j=i%d, p;
         float x, z, g=back?o->g[i]:0.f;
@@ -473,6 +500,9 @@ static void element(Model *m, Node *o, int back, float rate, uint32_t seed) {
 
 static void prepare(Model *m) {
     int size=m->s.side, stride=3*size*size;
+#ifdef _OPENMP
+    #pragma omp parallel for collapse(2) if(size>=128)
+#endif
     for (int f=0;f<m->batch*F;f++)
         for (int j=0;j<stride;j++)
             m->pixels->x[(size_t)f*stride+j]=pixel(m->rgb+(size_t)f*3*m->src*m->src,

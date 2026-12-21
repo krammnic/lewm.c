@@ -1,0 +1,118 @@
+name: CI and releases
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    name: CPU (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Run standalone CPU demo
+        run: make demo
+      - run: python3 -m pip install -r requirements-dev.txt
+      - name: Check hooks and build OpenMP
+        if: runner.os == 'Linux'
+        run: |
+          make lint
+          make train_lewm_omp
+      - name: Exercise Accelerate
+        if: runner.os == 'macOS'
+        run: |
+          make train_lewm_blas
+          ./train_lewm_blas --data demo.bin --model tiny --batch 3 --steps 2
+      - run: make check
+      - name: Check memory safety and undefined behavior
+        if: runner.os == 'Linux'
+        run: |
+          clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+            src/train_lewm.c -lm -o "$RUNNER_TEMP/train_lewm_san"
+          "$RUNNER_TEMP/train_lewm_san" --data demo.bin --model tiny --batch 3 --steps 2
+      - name: Package serial CPU trainer
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: COPYFILE_DISABLE=1 tar -czf "lewm-cpu-$RUNNER_OS-$RUNNER_ARCH.tar.gz" train_lewm scripts/pack.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: cpu-${{ runner.os }}-${{ runner.arch }}
+          path: lewm-cpu-*.tar.gz
+          if-no-files-found: error
+
+  cuda:
+    name: CUDA builds and model plans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    container:
+      image: nvidia/cuda:13.0.2-devel-ubuntu24.04@sha256:5dc1bca23d05bd37b011be68ec470c03b403a5da07ec3a86e41af9470e9d0cc6
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends git make g++
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile all CUDA backends without a GPU
+        run: make -j2 ARCH=sm_80 cuda train_lewm_hopper
+      - name: Check the graph without allocating device tensors
+        run: |
+          for exe in train_lewm_native train_lewm_native_fp16 train_lewm_hopper \
+                     train_lewm_cuda train_lewm_fp16 train_lewm_tf32; do
+            "./$exe" --model lewm --plan > plan.txt
+            grep 'parameters=18034478 ' plan.txt
+          done
+      - name: Package standalone CUDA trainers
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          tar -czf lewm-cuda-Linux-X64.tar.gz train_lewm_native train_lewm_native_fp16 \
+            train_lewm_hopper scripts/pack.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: cuda-Linux-X64
+          path: lewm-cuda-Linux-X64.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [cpu, cuda]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Check archives and publish the existing tag
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for archive in lewm-cpu-Linux-X64.tar.gz lewm-cpu-macOS-ARM64.tar.gz lewm-cuda-Linux-X64.tar.gz; do
+            tar -tzf "$archive"
+          done
+          sha256sum *.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "lewm.c $GITHUB_REF_NAME" --generate-notes *.tar.gz SHA256SUMS

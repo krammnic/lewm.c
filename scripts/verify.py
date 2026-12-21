@@ -257,7 +257,7 @@ def verify(exe, data, name, batch, published=None, mixed=False, dropout=0.0):
                     expected[offset:end],
                     atol=3e-5,
                     rtol=0.002,
-                    msg=lambda s: key + " " + s,
+                    msg=lambda s, name=key: name + " " + s,
                 )
             offset = end
         # Test the optimizer against the same gradients. Near a zero (e.g.

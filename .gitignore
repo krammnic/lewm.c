@@ -1,10 +1,14 @@
 /train_lewm
 /train_lewm_blas
+/train_lewm_omp
+/train_lewm_hopper
 /train_lewm_cuda
 /train_lewm_native
 /train_lewm_native_fp16
 /train_lewm_fp16
 /train_lewm_tf32
+/lewm-*.tar.gz
+/dist/
 *.bin
 *.ckpt
 *.dSYM

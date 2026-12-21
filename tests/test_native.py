@@ -1,6 +1,7 @@
 """Small CPU regressions. Run make check with NumPy, h5py and hdf5plugin installed."""
 
 import hashlib
+import os
 import struct
 import subprocess
 import sys
@@ -10,9 +11,13 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-from pack import pack
 
-EXE = Path(__file__).resolve().with_name("train_lewm")
+# Support both discovery from the root and running this file directly.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.pack import pack
+
+ROOT = Path(__file__).resolve().parents[1]
+EXE = ROOT / "train_lewm"
 
 
 class TestNative(unittest.TestCase):
@@ -56,7 +61,7 @@ class TestNative(unittest.TestCase):
 
     def test_demo_without_site_packages(self):
         subprocess.run(
-            [sys.executable, "-S", EXE.with_name("pack.py"), "--demo", self.data], check=True
+            [sys.executable, "-S", ROOT / "scripts" / "pack.py", "--demo", self.data], check=True
         )
         data = self.data.read_bytes()
         self.assertEqual(hashlib.sha256(data[:40] + data[80:]).digest(), data[40:72])
@@ -116,6 +121,36 @@ class TestNative(unittest.TestCase):
         pack(self.src, self.data)
         self.data.write_bytes(self.data.read_bytes()[:-1])
         self.assertIn("invalid packed data size", self.train(valid=False))
+
+    def test_openmp(self):
+        exe = EXE.with_name("train_lewm_omp")
+        if not exe.is_file():
+            self.skipTest("Build train_lewm_omp to check parallel training")
+        pack(self.src, self.data, replays=1)
+        # 65 tokens exercise the attention tail and parallel matrix products.
+        args = [
+            exe,
+            "--data",
+            self.data,
+            "--model",
+            "tiny",
+            "--batch",
+            "3",
+            "--steps",
+            "2",
+            "--side",
+            "64",
+            "--width",
+            "128",
+            "--heads",
+            "2",
+            "--save",
+        ]
+        files = [self.root / name for name in ("one", "four")]
+        for n, path in zip((1, 4), files, strict=True):
+            env = dict(os.environ, OMP_NUM_THREADS=str(n), OMP_DYNAMIC="FALSE")
+            subprocess.run([*args, path], env=env, check=True, stdout=subprocess.DEVNULL)
+        self.assertEqual(files[0].read_bytes(), files[1].read_bytes())
 
     def test_plan(self):
         out = self.train(
